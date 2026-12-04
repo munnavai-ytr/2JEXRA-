@@ -7,10 +7,10 @@
  * Plaintext keys are never written to localStorage or sent to Supabase.
  */
 
-import type { ExportedVideoRecord, ProjectRecord } from './types';
+import type { ExportedVideoRecord, ProjectRecord, SkillRecord } from './types';
 
 const DB_NAME = 'jexra-secure-db';
-const DB_VERSION = 3;
+const DB_VERSION = 4;
 const KEYSTORE_NAME = 'crypto_keys';
 const VAULT_NAME = 'encrypted_vault';
 const CACHE_NAME = 'app_cache';
@@ -18,6 +18,7 @@ const IMAGES_NAME = 'uploaded_images';
 const LOCAL_PROJECTS_NAME = 'local_projects';
 const THUMBNAILS_NAME = 'project_thumbnails';
 const EXPORTS_NAME = 'exports';
+const SKILLS_NAME = 'skills';
 
 const MASTER_KEY_ID = 'jexra-byok-master-key';
 const GEMINI_KEY_ID = 'gemini-api-key';
@@ -84,6 +85,9 @@ function openVaultDB(): Promise<IDBDatabase> {
       }
       if (!db.objectStoreNames.contains(EXPORTS_NAME)) {
         db.createObjectStore(EXPORTS_NAME, { keyPath: 'id' });
+      }
+      if (!db.objectStoreNames.contains(SKILLS_NAME)) {
+        db.createObjectStore(SKILLS_NAME, { keyPath: 'id' });
       }
     };
 
@@ -585,4 +589,94 @@ export async function deleteExportedVideo(exportId: string): Promise<void> {
     db.close();
   }
 }
+
+// ============================================================================
+// Private Skills Store (Local-first + optional Supabase sync)
+// ============================================================================
+
+export async function loadLocalSkills(ownerId?: string | null): Promise<SkillRecord[]> {
+  if (typeof window === 'undefined' || !window.indexedDB) return [];
+  const db = await openVaultDB();
+  try {
+    const all = await idbGetAll<SkillRecord>(db, SKILLS_NAME);
+    const filtered = ownerId
+      ? all.filter((s) => !s.ownerId || s.ownerId === ownerId || s.ownerId === 'guest')
+      : all;
+    return filtered.sort(
+      (a, b) => Date.parse(b.updatedAt || '') - Date.parse(a.updatedAt || '')
+    );
+  } catch {
+    return [];
+  } finally {
+    db.close();
+  }
+}
+
+export async function loadGuestVisibleLocalSkills(lastUserId?: string | null): Promise<SkillRecord[]> {
+  if (typeof window === 'undefined' || !window.indexedDB) return [];
+  const db = await openVaultDB();
+  try {
+    const all = await idbGetAll<SkillRecord>(db, SKILLS_NAME);
+    return all
+      .filter(
+        (s) =>
+          !s.ownerId ||
+          s.ownerId === 'guest' ||
+          (lastUserId ? s.ownerId === lastUserId : false)
+      )
+      .sort((a, b) => Date.parse(b.updatedAt || '') - Date.parse(a.updatedAt || ''));
+  } catch {
+    return [];
+  } finally {
+    db.close();
+  }
+}
+
+export async function saveLocalSkill(record: SkillRecord): Promise<void> {
+  if (typeof window === 'undefined' || !window.indexedDB) return;
+  const db = await openVaultDB();
+  try {
+    await idbPut(db, SKILLS_NAME, record);
+  } finally {
+    db.close();
+  }
+}
+
+export async function saveLocalSkillsBulk(
+  records: readonly SkillRecord[],
+  ownerId?: string | null
+): Promise<void> {
+  if (typeof window === 'undefined' || !window.indexedDB) return;
+  const db = await openVaultDB();
+  try {
+    for (const rec of records) {
+      await idbPut(db, SKILLS_NAME, {
+        ...rec,
+        ...(ownerId ? { ownerId } : {}),
+      });
+    }
+  } finally {
+    db.close();
+  }
+}
+
+export async function adoptGuestSkillsForUser(userId: string): Promise<void> {
+  if (typeof window === 'undefined' || !window.indexedDB || !userId) return;
+  const db = await openVaultDB();
+  try {
+    const all = await idbGetAll<SkillRecord>(db, SKILLS_NAME);
+    for (const item of all) {
+      if (!item.ownerId || item.ownerId === 'guest') {
+        await idbPut(db, SKILLS_NAME, {
+          ...item,
+          ownerId: userId,
+          synced: false,
+        });
+      }
+    }
+  } finally {
+    db.close();
+  }
+}
+
 

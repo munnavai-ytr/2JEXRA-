@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import dynamic from 'next/dynamic';
 import Link from 'next/link';
 import {
   AlertCircle,
@@ -23,13 +24,20 @@ import {
   Sparkles,
   Square,
   Upload,
+  Wand2,
   X,
 } from 'lucide-react';
 import {
   AspectRatio,
   ExportedVideoRecord,
   ProjectSceneData,
+  SkillRecord,
+  SkillSnapshot,
 } from '@/lib/types';
+import {
+  getActiveSkills,
+  getPlatformSuggestion,
+} from '@/lib/skills';
 import {
   getDimensionsForAspect,
   SceneDocument,
@@ -63,7 +71,13 @@ import { useAppStore } from '@/store/useAppStore';
 import { PreviewPlayer } from '@/components/preview/PreviewPlayer';
 import { ExportModal } from '@/components/preview/ExportModal';
 import { SceneListEditor } from '@/components/preview/SceneListEditor';
+import { ProjectSkillDetailsModal } from '@/components/skills/ProjectSkillDetailsModal';
 import { ProjectSettingsList, ProjectSettingRow } from './ProjectSettingsList';
+
+const SkillSheet = dynamic(
+  () => import('@/components/skills/SkillSheet').then((m) => m.SkillSheet),
+  { ssr: false }
+);
 
 const ASPECT_OPTIONS: {
   value: AspectRatio;
@@ -98,6 +112,8 @@ const GENERATION_CHECKLIST_STEPS = [
 
 export function NewProjectView() {
   const user = useAppStore((s) => s.user);
+  const guestMode = useAppStore((s) => s.guestMode);
+  const skills = useAppStore((s) => s.skills);
   const hasApiKey = useAppStore((s) => s.hasApiKey);
   const models = useAppStore((s) => s.models);
   const modelsLoading = useAppStore((s) => s.modelsLoading);
@@ -111,9 +127,12 @@ export function NewProjectView() {
   const setLastSaveError = useAppStore((s) => s.setLastSaveError);
   const addToast = useAppStore((s) => s.addToast);
 
+  const saveOwnerId = user?.id || (guestMode ? 'guest' : null);
+
   const fileInputRef = useRef<HTMLInputElement>(null);
   const abortRef = useRef<AbortController | null>(null);
   const autosaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const rawGenTriggeredRef = useRef(false);
 
   const [savingDraft, setSavingDraft] = useState(false);
   const [autosaving, setAutosaving] = useState(false);
@@ -148,6 +167,21 @@ export function NewProjectView() {
   const [aiEditPrompt, setAiEditPrompt] = useState('');
   const [isAiEditing, setIsAiEditing] = useState(false);
   const [aiEditScanY, setAiEditScanY] = useState(0);
+  const [skillSheetOpen, setSkillSheetOpen] = useState(false);
+  const [skillDetailsOpen, setSkillDetailsOpen] = useState(false);
+
+  const activeSkills = useMemo(() => getActiveSkills(skills), [skills]);
+  const selectedSkill = useMemo(
+    () =>
+      draft.selectedSkillId
+        ? activeSkills.find((s) => s.id === draft.selectedSkillId) ?? null
+        : null,
+    [activeSkills, draft.selectedSkillId]
+  );
+  const platformSuggestion = useMemo(
+    () => (selectedSkill ? getPlatformSuggestion(selectedSkill.targetPlatform) : null),
+    [selectedSkill]
+  );
 
   useEffect(() => {
     if (genProgress.stage === 'idle' && (draft.generatedCode || draft.generatedScene)) {
@@ -233,9 +267,13 @@ export function NewProjectView() {
         generatedCode: GeneratedVideoCodeDocument | null;
         modelUsed: string | null;
         status: 'draft' | 'ready';
+        skillId: string | null;
+        skillSnapshot: SkillSnapshot | null;
+        originalIdeaOrScript: string;
+        polishedIdeaOrScript: string;
       }>
     ) => {
-      if (!user) return null;
+      if (!saveOwnerId) return null;
       const latestDraft = useAppStore.getState().draft;
       const codeDoc =
         overrides?.generatedCode !== undefined
@@ -263,6 +301,23 @@ export function NewProjectView() {
             ? `${Math.max(5, Math.min(300, latestDraft.customDurationSeconds || 30))}s`
             : latestDraft.duration;
 
+      const resolvedSkillId =
+        overrides?.skillId !== undefined
+          ? overrides.skillId
+          : latestDraft.selectedSkillId ?? null;
+      const resolvedSkillSnapshot =
+        overrides?.skillSnapshot !== undefined
+          ? overrides.skillSnapshot
+          : latestDraft.skillSnapshot ?? null;
+      const resolvedOriginal =
+        overrides?.originalIdeaOrScript !== undefined
+          ? overrides.originalIdeaOrScript
+          : latestDraft.originalIdeaOrScript;
+      const resolvedPolished =
+        overrides?.polishedIdeaOrScript !== undefined
+          ? overrides.polishedIdeaOrScript
+          : latestDraft.polishedIdeaOrScript;
+
       const scenePayload: ProjectSceneData = {
         prompt: latestDraft.promptText,
         script: latestDraft.scriptText,
@@ -281,11 +336,15 @@ export function NewProjectView() {
         generatedCode: codeDoc ?? undefined,
         generatedModelUsed:
           overrides?.modelUsed ?? latestDraft.generatedModelUsed ?? (activeModel || undefined),
+        skillId: resolvedSkillId || undefined,
+        skillSnapshot: resolvedSkillSnapshot || undefined,
+        originalIdeaOrScript: resolvedOriginal || undefined,
+        polishedIdeaOrScript: resolvedPolished || undefined,
       };
 
       const status = overrides?.status ?? (codeDoc || sceneDoc ? 'ready' : 'draft');
 
-      const result = await saveProjectWithLocalMirror(user.id, {
+      const result = await saveProjectWithLocalMirror(saveOwnerId, {
         id: latestDraft.id,
         title: resolvedTitle,
         mode: latestDraft.mode,
@@ -333,7 +392,7 @@ export function NewProjectView() {
       return result;
     },
     [
-      user,
+      saveOwnerId,
       settings.defaultResolution,
       settings.defaultFps,
       activeModel,
@@ -347,7 +406,7 @@ export function NewProjectView() {
       generatedScene?: SceneDocument | null;
       generatedCode?: GeneratedVideoCodeDocument | null;
     }) => {
-      if (!user) return;
+      if (!saveOwnerId) return;
       if (autosaveTimerRef.current) clearTimeout(autosaveTimerRef.current);
       autosaveTimerRef.current = setTimeout(async () => {
         setAutosaving(true);
@@ -382,7 +441,7 @@ export function NewProjectView() {
         }
       }, 1000);
     },
-    [user, persistProjectToSupabase, addToast, setLastSaveError]
+    [saveOwnerId, persistProjectToSupabase, addToast, setLastSaveError]
   );
 
   useEffect(() => {
@@ -495,7 +554,7 @@ export function NewProjectView() {
   };
 
   const handleSaveDraft = async () => {
-    if (!user) return;
+    if (!saveOwnerId) return;
     setSavingDraft(true);
     try {
       const res = await persistProjectToSupabase();
@@ -512,7 +571,9 @@ export function NewProjectView() {
             draft.generatedCode || draft.generatedScene
               ? 'Project saved'
               : 'Project draft saved',
-          message: 'Accessible anytime from your Profile.',
+          message: user
+            ? 'Accessible anytime from your Profile.'
+            : 'Saved locally on this device.',
         });
       }
     } catch (err) {
@@ -528,134 +589,253 @@ export function NewProjectView() {
     }
   };
 
-  const handleGenerate = async (overrideModel?: string) => {
-    const modelToUse = overrideModel?.trim() || activeModel;
-    if (!modelToUse) {
-      setGenerating(false);
-      addToast({
-        type: 'error',
-        title: 'No model selected',
-        message: 'Go to Settings and test your API key to load models.',
+  const handleSelectSkill = useCallback(
+    (skill: SkillRecord | null) => {
+      if (!skill) {
+        setDraft({
+          selectedSkillId: null,
+          skillSnapshot: null,
+        });
+        return;
+      }
+      setDraft({
+        selectedSkillId: skill.id,
+        skillSnapshot: {
+          id: skill.id,
+          name: skill.name,
+          category: skill.category,
+          targetPlatform: skill.targetPlatform,
+          polishingPrompt: skill.polishingPrompt,
+        },
       });
-      return;
-    }
-    if (overrideModel?.trim() && overrideModel.trim() !== settings.selectedModel) {
-      updateSettings({ selectedModel: overrideModel.trim() });
-    }
-    setGenerating(true);
-    setGenError('');
-    setGenErrorInfo(null);
-    abortRef.current?.abort();
-    const controller = new AbortController();
-    abortRef.current = controller;
+    },
+    [setDraft]
+  );
 
-    setGenProgress({
-      stage: 'plan',
-      message: 'Saving draft & analysing your creative brief...',
-      percent: 5,
-      modelUsed: modelToUse,
-    });
+  const handleGenerate = useCallback(
+    async (
+      override?: string | { overrideModel?: string; ignoreSkill?: boolean }
+    ) => {
+      const overrideModel =
+        typeof override === 'string' ? override : override?.overrideModel;
+      const ignoreSkill =
+        typeof override === 'object' ? Boolean(override.ignoreSkill) : false;
 
-    // Immediately upsert project row with status "draft"
-    if (user) {
-      try {
-        const draftSave = await persistProjectToSupabase({ status: 'draft' });
-        if (draftSave && !draftSave.synced && draftSave.error) {
-          addToast({
-            type: 'error',
-            title: 'Draft sync error (saved locally)',
-            message: draftSave.error.formatted,
-          });
-        }
-      } catch (err) {
-        console.error('[JEXRA Generate Draft Upsert Error]', err);
+      const latestState = useAppStore.getState();
+      const latestDraft = latestState.draft;
+      const latestSettings = latestState.settings;
+      const latestSkills = getActiveSkills(latestState.skills);
+
+      const modelToUse = overrideModel?.trim() || activeModel;
+      if (!modelToUse) {
+        setGenerating(false);
         addToast({
           type: 'error',
-          title: 'Failed to save initial draft',
-          message: err instanceof Error ? err.message : 'Supabase error',
+          title: 'No model selected',
+          message: 'Go to Settings and test your API key to load models.',
+        });
+        return;
+      }
+      if (overrideModel?.trim() && overrideModel.trim() !== latestSettings.selectedModel) {
+        updateSettings({ selectedModel: overrideModel.trim() });
+      }
+
+      if (ignoreSkill) {
+        setDraft({
+          selectedSkillId: null,
+          skillSnapshot: null,
+          originalIdeaOrScript: undefined,
+          polishedIdeaOrScript: undefined,
         });
       }
-    }
 
-    try {
-      const selectedQuality =
-        settings.quality ?? (settings.reviewWithAi ? 'best' : 'fast');
-      const { generatedCode, modelUsed } = await generateVideoProject({
-        title: draft.title,
-        mode: draft.mode,
-        promptText: draft.promptText,
-        scriptText: draft.scriptText,
-        uploadedFileName: draft.uploadedFileName,
-        uploadedFileType: draft.uploadedFileType,
-        uploadedImageId: draft.uploadedImageId,
-        uploadedTextContent: draft.uploadedTextContent,
-        aspect: draft.aspect,
-        duration: draft.duration,
-        customDurationSeconds: draft.customDurationSeconds,
-        resolution: settings.defaultResolution,
-        quality: selectedQuality,
-        model: modelToUse || undefined,
-        signal: controller.signal,
-        onProgress: (p) => setGenProgress(p),
-        onToast: addToast,
+      const activeSkillForRun = ignoreSkill
+        ? null
+        : latestDraft.selectedSkillId
+          ? latestSkills.find((s) => s.id === latestDraft.selectedSkillId) ??
+            (latestDraft.skillSnapshot
+              ? {
+                  id: latestDraft.skillSnapshot.id,
+                  name: latestDraft.skillSnapshot.name,
+                  category: latestDraft.skillSnapshot.category || 'General',
+                  targetPlatform:
+                    latestDraft.skillSnapshot.targetPlatform || 'YouTube Shorts',
+                  polishingPrompt: latestDraft.skillSnapshot.polishingPrompt,
+                }
+              : null)
+          : null;
+
+      setGenerating(true);
+      setGenError('');
+      setGenErrorInfo(null);
+      abortRef.current?.abort();
+      const controller = new AbortController();
+      abortRef.current = controller;
+
+      setGenProgress({
+        stage: 'plan',
+        message: activeSkillForRun
+          ? `Polishing with ${activeSkillForRun.name}...`
+          : 'Saving draft & analysing your creative brief...',
+        percent: 5,
+        modelUsed: modelToUse,
       });
 
-      const resolvedTitle = draft.title.trim() || generatedCode.meta.title;
-      setDraft({
-        title: resolvedTitle,
-        generatedCode,
-        generatedScene: null,
-        generatedModelUsed: modelUsed,
-      });
-      setCurrentTime(0);
-      setShowEditorPane(false);
-      setGenProgress({ stage: 'idle', message: '', percent: 100, modelUsed });
-
-      // Update project row to status "ready" with generated executable video code
-      if (user) {
+      // Immediately upsert project row with status "draft"
+      if (saveOwnerId) {
         try {
-          const readySave = await persistProjectToSupabase({
-            title: resolvedTitle,
-            generatedCode,
-            generatedScene: null,
-            modelUsed,
-            status: 'ready',
+          const draftSave = await persistProjectToSupabase({
+            status: 'draft',
+            ...(ignoreSkill
+              ? {
+                  skillId: null,
+                  skillSnapshot: null,
+                  originalIdeaOrScript: '',
+                  polishedIdeaOrScript: '',
+                }
+              : {}),
           });
-          if (readySave && !readySave.synced && readySave.error) {
+          if (draftSave && !draftSave.synced && draftSave.error) {
             addToast({
               type: 'error',
-              title: 'Saved locally — Supabase sync failed',
-              message: readySave.error.formatted,
+              title: 'Draft sync error (saved locally)',
+              message: draftSave.error.formatted,
             });
           }
         } catch (err) {
-          console.error('[JEXRA Ready Save Error]', err);
+          console.error('[JEXRA Generate Draft Upsert Error]', err);
           addToast({
             type: 'error',
-            title: 'Could not sync ready project',
-            message: err instanceof Error ? err.message : 'Supabase save error',
+            title: 'Failed to save initial draft',
+            message: err instanceof Error ? err.message : 'Supabase error',
           });
         }
       }
-    } catch (err) {
-      if (err instanceof DOMException && err.name === 'AbortError') {
-        setGenProgress({ stage: 'idle', message: '', percent: 0 });
-        addToast({ type: 'info', title: 'Generation cancelled' });
-        return;
+
+      try {
+        const selectedQuality =
+          latestSettings.quality ?? (latestSettings.reviewWithAi ? 'best' : 'fast');
+        const { generatedCode, modelUsed, skillUsage } = await generateVideoProject({
+          title: latestDraft.title,
+          mode: latestDraft.mode,
+          promptText: latestDraft.promptText,
+          scriptText: latestDraft.scriptText,
+          uploadedFileName: latestDraft.uploadedFileName,
+          uploadedFileType: latestDraft.uploadedFileType,
+          uploadedImageId: latestDraft.uploadedImageId,
+          uploadedTextContent: latestDraft.uploadedTextContent,
+          aspect: latestDraft.aspect,
+          duration: latestDraft.duration,
+          customDurationSeconds: latestDraft.customDurationSeconds,
+          resolution: latestSettings.defaultResolution,
+          quality: selectedQuality,
+          model: modelToUse || undefined,
+          skill: activeSkillForRun,
+          signal: controller.signal,
+          onProgress: (p) => setGenProgress(p),
+          onToast: addToast,
+        });
+
+        const resolvedTitle = latestDraft.title.trim() || generatedCode.meta.title;
+        setDraft({
+          title: resolvedTitle,
+          generatedCode,
+          generatedScene: null,
+          generatedModelUsed: modelUsed,
+          ...(ignoreSkill
+            ? {
+                selectedSkillId: null,
+                skillSnapshot: null,
+                originalIdeaOrScript: undefined,
+                polishedIdeaOrScript: undefined,
+              }
+            : skillUsage
+              ? {
+                  selectedSkillId: skillUsage.skillSnapshot.id,
+                  skillSnapshot: skillUsage.skillSnapshot,
+                  originalIdeaOrScript: skillUsage.originalIdeaOrScript,
+                  polishedIdeaOrScript: skillUsage.polishApplied
+                    ? skillUsage.polishedIdeaOrScript
+                    : undefined,
+                }
+              : {}),
+        });
+        setCurrentTime(0);
+        setShowEditorPane(false);
+        setGenProgress({ stage: 'idle', message: '', percent: 100, modelUsed });
+
+        // Update project row to status "ready" with generated executable video code
+        if (saveOwnerId) {
+          try {
+            const readySave = await persistProjectToSupabase({
+              title: resolvedTitle,
+              generatedCode,
+              generatedScene: null,
+              modelUsed,
+              status: 'ready',
+              ...(ignoreSkill
+                ? {
+                    skillId: null,
+                    skillSnapshot: null,
+                    originalIdeaOrScript: '',
+                    polishedIdeaOrScript: '',
+                  }
+                : skillUsage
+                  ? {
+                      skillId: skillUsage.skillSnapshot.id,
+                      skillSnapshot: skillUsage.skillSnapshot,
+                      originalIdeaOrScript: skillUsage.originalIdeaOrScript,
+                      polishedIdeaOrScript: skillUsage.polishApplied
+                        ? skillUsage.polishedIdeaOrScript
+                        : '',
+                    }
+                  : {}),
+            });
+            if (readySave && !readySave.synced && readySave.error) {
+              addToast({
+                type: 'error',
+                title: 'Saved locally — Supabase sync failed',
+                message: readySave.error.formatted,
+              });
+            }
+          } catch (err) {
+            console.error('[JEXRA Ready Save Error]', err);
+            addToast({
+              type: 'error',
+              title: 'Could not sync ready project',
+              message: err instanceof Error ? err.message : 'Supabase save error',
+            });
+          }
+        }
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') {
+          setGenProgress({ stage: 'idle', message: '', percent: 0 });
+          addToast({ type: 'info', title: 'Generation cancelled' });
+          return;
+        }
+        console.error('[JEXRA Generation Error]', err);
+        const info = describeGeneratorError(err, {
+          currentModel: modelToUse,
+          availableModels: models,
+          keyType: latestSettings.keyType,
+        });
+        const friendly = info.message || formatGeneratorError(err);
+        addToast({ type: 'error', title: 'Generation failed', message: friendly });
+        setGenError(friendly);
+        setGenErrorInfo(info);
+        setGenProgress({ stage: 'error', message: friendly, percent: 0 });
       }
-      console.error('[JEXRA Generation Error]', err);
-      const info = describeGeneratorError(err, {
-        currentModel: modelToUse,
-        availableModels: models,
-        keyType: settings.keyType,
-      });
-      const friendly = info.message || formatGeneratorError(err);
-      addToast({ type: 'error', title: 'Generation failed', message: friendly });
-      setGenError(friendly);
-      setGenErrorInfo(info);
-      setGenProgress({ stage: 'error', message: friendly, percent: 0 });
-    }
-  };
+    },
+    [
+      activeModel,
+      addToast,
+      models,
+      persistProjectToSupabase,
+      saveOwnerId,
+      setDraft,
+      updateSettings,
+    ]
+  );
 
   const handleQuickTestKey = async () => {
     if (testingKeyInline) return;
@@ -730,7 +910,7 @@ export function NewProjectView() {
         message: `${sceneDoc.scenes.length} clean scenes built locally.`,
       });
 
-      if (user) {
+      if (saveOwnerId) {
         try {
           await persistProjectToSupabase({
             title: draft.title.trim() || sceneDoc.meta.title,
@@ -1039,6 +1219,21 @@ Rules:
       draft.uploadedTextContent.trim() ||
       draft.uploadedImageId
   );
+
+  // Support launching "Generate without Skill" from Profile details (?generateRaw=1)
+  useEffect(() => {
+    if (typeof window === 'undefined' || rawGenTriggeredRef.current) return;
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('generateRaw') !== '1') return;
+    rawGenTriggeredRef.current = true;
+    window.history.replaceState({}, '', '/new');
+    if (hasApiKey && hasCreativeInput) {
+      Promise.resolve().then(() => {
+        setGenerating(true);
+        void handleGenerate({ ignoreSkill: true });
+      });
+    }
+  }, [hasApiKey, hasCreativeInput, handleGenerate]);
 
   if (generating) {
     const isErrorStage = genProgress.stage === 'error';
@@ -1535,6 +1730,88 @@ Rules:
           </div>
         </section>
 
+        {/* Skill Selector Bar */}
+        <section className="rounded-[16px] bg-[var(--jx-surface)] border border-[var(--jx-border)] p-3.5 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <Wand2 className="w-4 h-4 text-[var(--jx-accent)] shrink-0" />
+              <div className="min-w-0">
+                <p className="text-xs font-semibold text-[var(--jx-text)] truncate">
+                  {selectedSkill
+                    ? `Skill: ${selectedSkill.name}`
+                    : draft.skillSnapshot
+                      ? `Previous Skill: ${draft.skillSnapshot.name}`
+                      : 'Skill (optional)'}
+                </p>
+                <p className="text-[11px] text-[var(--jx-text-3)] truncate">
+                  {selectedSkill
+                    ? `${selectedSkill.category} · ${selectedSkill.targetPlatform}`
+                    : 'Rewrites your idea or script into a stronger story before generating'}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-1.5 shrink-0">
+              {(draft.polishedIdeaOrScript || draft.originalIdeaOrScript) && (
+                <button
+                  type="button"
+                  onClick={() => setSkillDetailsOpen(true)}
+                  className="min-h-[40px] px-3 rounded-xl bg-[var(--jx-surface-2)] border border-[var(--jx-border)] text-xs font-medium text-[var(--jx-text)]"
+                >
+                  View polish
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => setSkillSheetOpen(true)}
+                className="min-h-[40px] px-3 rounded-xl bg-[var(--jx-surface-2)] border border-[var(--jx-border)] text-xs font-semibold text-[var(--jx-accent)]"
+              >
+                {selectedSkill ? 'Change' : 'Choose Skill'}
+              </button>
+
+              {selectedSkill && (
+                <button
+                  type="button"
+                  onClick={() => handleSelectSkill(null)}
+                  aria-label="Clear selected Skill"
+                  className="min-h-[40px] min-w-[40px] rounded-xl bg-[var(--jx-surface-2)] border border-[var(--jx-border)] text-[var(--jx-text-2)] hover:text-[var(--jx-text)] flex items-center justify-center"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+          </div>
+
+          {selectedSkill && platformSuggestion && (
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--jx-border)] text-[11px] text-[var(--jx-text-2)]">
+              <span>
+                Suggested for {selectedSkill.targetPlatform}:{' '}
+                <strong className="text-[var(--jx-text)]">
+                  {platformSuggestion.summary}
+                </strong>
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setCustomLengthOpen(false);
+                  setDraft({
+                    aspect: platformSuggestion.aspect,
+                    duration: platformSuggestion.duration,
+                  });
+                  addToast({
+                    type: 'info',
+                    title: `Applied ${platformSuggestion.summary}`,
+                  });
+                }}
+                className="min-h-[32px] px-2.5 rounded-lg bg-[var(--jx-surface-2)] border border-[var(--jx-border)] font-semibold text-[var(--jx-accent)]"
+              >
+                Apply preset
+              </button>
+            </div>
+          )}
+        </section>
+
         {/* Hairline Settings List */}
         <ProjectSettingsList rows={settingRows} />
 
@@ -1545,7 +1822,7 @@ Rules:
             disabled={isGenerating || !hasApiKey || !hasCreativeInput}
             onClick={() => {
               setGenerating(true);
-              handleGenerate();
+              void handleGenerate();
             }}
             className="w-full min-h-[48px] rounded-xl jexra-gradient font-semibold text-sm flex items-center justify-center transition-opacity duration-150 ease-out disabled:opacity-50 disabled:cursor-not-allowed"
           >
@@ -1555,17 +1832,35 @@ Rules:
                 <span>Creating video...</span>
               </>
             ) : (
-              <span>Create video</span>
+              <span>
+                {selectedSkill
+                  ? `Create video with ${selectedSkill.name}`
+                  : 'Create video'}
+              </span>
             )}
           </button>
+
+          {selectedSkill && hasApiKey && hasCreativeInput && (
+            <div className="flex justify-center">
+              <button
+                type="button"
+                disabled={isGenerating}
+                onClick={() => {
+                  setGenerating(true);
+                  void handleGenerate({ ignoreSkill: true });
+                }}
+                className="min-h-[40px] px-3 rounded-lg text-xs font-medium text-[var(--jx-text-2)] hover:text-[var(--jx-text)]"
+              >
+                Generate without Skill
+              </button>
+            </div>
+          )}
 
           <p className="text-center text-xs text-[var(--jx-text-3)]">
             {!hasApiKey ? (
               <Link href="/settings" className="hover:underline text-[var(--jx-text-2)]">
                 Add your Gemini API key in Settings to create a video
               </Link>
-            ) : !hasCreativeInput ? (
-              estimatedGenerationLabel
             ) : (
               estimatedGenerationLabel
             )}
@@ -1589,6 +1884,33 @@ Rules:
             </button>
           </div>
         </div>
+
+        {skillSheetOpen && (
+          <SkillSheet
+            open={skillSheetOpen}
+            selectedSkillId={draft.selectedSkillId ?? null}
+            activeModel={activeModel}
+            onClose={() => setSkillSheetOpen(false)}
+            onSelectSkill={handleSelectSkill}
+          />
+        )}
+
+        <ProjectSkillDetailsModal
+          open={skillDetailsOpen}
+          skillSnapshot={draft.skillSnapshot}
+          originalText={draft.originalIdeaOrScript}
+          polishedText={draft.polishedIdeaOrScript}
+          onClose={() => setSkillDetailsOpen(false)}
+          onGenerateWithoutSkill={
+            hasApiKey && hasCreativeInput
+              ? () => {
+                  setSkillDetailsOpen(false);
+                  setGenerating(true);
+                  void handleGenerate({ ignoreSkill: true });
+                }
+              : undefined
+          }
+        />
       </div>
     );
   }
@@ -1627,12 +1949,23 @@ Rules:
         </div>
 
         <div className="flex items-center gap-2">
+          {(draft.polishedIdeaOrScript || draft.originalIdeaOrScript || draft.skillSnapshot) && (
+            <button
+              type="button"
+              onClick={() => setSkillDetailsOpen(true)}
+              className="min-h-[44px] px-3 rounded-xl bg-white/[0.06] border border-white/[0.08] text-xs font-medium text-zinc-200 hover:bg-white/[0.1] inline-flex items-center gap-1.5 transition-colors"
+            >
+              <Wand2 className="w-3.5 h-3.5 text-[#F5C451]" />
+              <span className="hidden sm:inline">View polish</span>
+            </button>
+          )}
+
           <button
             type="button"
             onClick={handleSaveDraft}
             disabled={savingDraft || autosaving}
             aria-label="Save project"
-            className="min-w-[44px] min-h-[44px] rounded-xl bg-white/[0.06] border border-white/[0.08] flex items-center justify-center hover:bg-white/[0.1] transition-colors disabled:opacity-60"
+            className="min-h-[44px] min-w-[44px] rounded-xl bg-white/[0.06] border border-white/[0.08] flex items-center justify-center hover:bg-white/[0.1] transition-colors disabled:opacity-60"
           >
             {autosaving ? (
               <Loader2 className="w-4 h-4 text-[#F5C451] animate-spin" />
@@ -1645,7 +1978,7 @@ Rules:
             type="button"
             onClick={() => setExportOpen(true)}
             aria-label="Export MP4"
-            className="min-w-[44px] min-h-[44px] rounded-xl bg-white/[0.06] border border-white/[0.08] flex items-center justify-center hover:bg-white/[0.1] transition-colors"
+            className="min-h-[44px] min-w-[44px] rounded-xl bg-white/[0.06] border border-white/[0.08] flex items-center justify-center hover:bg-white/[0.1] transition-colors"
           >
             <Download className="w-4 h-4 text-zinc-400" />
           </button>
@@ -1761,6 +2094,23 @@ Rules:
         sceneDoc={draft.generatedScene}
         onClose={() => setExportOpen(false)}
         onExportSaved={() => refreshProjectExports(draft.id)}
+      />
+
+      <ProjectSkillDetailsModal
+        open={skillDetailsOpen}
+        skillSnapshot={draft.skillSnapshot}
+        originalText={draft.originalIdeaOrScript}
+        polishedText={draft.polishedIdeaOrScript}
+        onClose={() => setSkillDetailsOpen(false)}
+        onGenerateWithoutSkill={
+          hasApiKey && hasCreativeInput
+            ? () => {
+                setSkillDetailsOpen(false);
+                setGenerating(true);
+                void handleGenerate({ ignoreSkill: true });
+              }
+            : undefined
+        }
       />
     </div>
   );

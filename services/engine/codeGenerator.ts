@@ -28,7 +28,12 @@ import {
 import { LlmBadResponseError, LlmContentPart } from '@/lib/llm/provider';
 import { getDimensionsForAspect } from '@/lib/sceneSchema';
 import { useAppStore } from '@/store/useAppStore';
-import type { GenerateVideoInput, VideoPlan } from './index';
+import {
+  polishInputBeforeGeneration,
+  type GenerateVideoInput,
+  type SkillGenerationUsage,
+  type VideoPlan,
+} from './index';
 import {
   callGeminiJsonWithRecovery,
   executeStreamTextCall,
@@ -589,7 +594,12 @@ REFINEMENT RULES:
 
 export async function runCodeToVideoEngine(
   input: GenerateVideoInput
-): Promise<{ generatedCode: GeneratedVideoCodeDocument; plan: VideoPlan; modelUsed: string }> {
+): Promise<{
+  generatedCode: GeneratedVideoCodeDocument;
+  plan: VideoPlan;
+  modelUsed: string;
+  skillUsage: SkillGenerationUsage | null;
+}> {
   const provider = resolveProvider(input.provider, input.transport);
   const storeSettings = useAppStore.getState().settings;
   const qualityMode = resolveQualityMode(
@@ -604,6 +614,12 @@ export async function runCodeToVideoEngine(
   const resolvedInitialModel = await provider.resolveModel(input.model);
   report.setRequestedModel(resolvedInitialModel);
 
+  const { workingInput, skillUsage } = await polishInputBeforeGeneration(
+    input,
+    provider,
+    report
+  );
+
   const tAnalysis0 = performance.now();
   input.onProgress?.({
     stage: 'plan',
@@ -611,17 +627,17 @@ export async function runCodeToVideoEngine(
     percent: 4,
   });
 
-  const analysis: InputAnalysis = analyzeEngineInput(input);
+  const analysis: InputAnalysis = analyzeEngineInput(workingInput);
   report.recordStageTime('analysis', performance.now() - tAnalysis0);
 
   const baseDeadline = GlobalDeadline.forTargetSeconds(analysis.targetSeconds);
-  const deadline = input.deadlineOverrideMs
-    ? new GlobalDeadline(input.deadlineOverrideMs)
+  const deadline = workingInput.deadlineOverrideMs
+    ? new GlobalDeadline(workingInput.deadlineOverrideMs)
     : new GlobalDeadline(Math.round(baseDeadline.budgetMs * strategy.deadlineMultiplier));
   report.deadlineMs = deadline.budgetMs;
 
-  const { width, height } = getDimensionsForAspect(input.aspect, input.resolution);
-  const assetInfo = await loadImagePromptPart(input.uploadedImageId);
+  const { width, height } = getDimensionsForAspect(workingInput.aspect, workingInput.resolution);
+  const assetInfo = await loadImagePromptPart(workingInput.uploadedImageId);
   const imageParts = assetInfo.part ? [assetInfo.part] : undefined;
 
   let modelUsed = resolvedInitialModel;
@@ -643,7 +659,7 @@ export async function runCodeToVideoEngine(
 
     const tPlan0 = performance.now();
     const planPrompt = buildPlanPrompt({
-      input,
+      input: workingInput,
       analysis,
       strategy,
       recommendedScenes,
@@ -655,12 +671,12 @@ export async function runCodeToVideoEngine(
     const planRes = await callGeminiJsonWithRecovery<PlannedCodeVideoSpec>({
       label: 'code_plan',
       prompt: planPrompt,
-      model: input.model,
+      model: workingInput.model,
       maxOutputTokens: strategy.plan.maxOutputTokens,
       temperature: strategy.plan.temperature,
       responseSchema: VIDEO_PLAN_SCHEMA,
       parts: imageParts,
-      signal: input.signal,
+      signal: workingInput.signal,
       deadline,
       report,
       provider,
@@ -670,7 +686,7 @@ export async function runCodeToVideoEngine(
           throw new Error('Plan response contained zero scenes.');
         }
         return {
-          title: (obj.title && obj.title.trim()) || input.title?.trim() || 'JEXRA Video',
+          title: (obj.title && obj.title.trim()) || workingInput.title?.trim() || 'JEXRA Video',
           look: obj.look || 'midnight',
           accent: obj.accent,
           summary: (obj.summary && obj.summary.trim()) || 'Animated motion-graphics video',
@@ -998,6 +1014,7 @@ export async function runCodeToVideoEngine(
         sceneCount: finalDoc.plan.scenes.length,
       },
       modelUsed,
+      skillUsage,
     };
   } catch (err) {
     if (err instanceof DOMException && err.name === 'AbortError') throw err;

@@ -8,6 +8,7 @@ import { useAppStore } from '@/store/useAppStore';
 
 export function SetupScreen({ onConfigured }: { onConfigured: () => void }) {
   const addToast = useAppStore((s) => s.addToast);
+  const setGuestMode = useAppStore((s) => s.setGuestMode);
   const [url, setUrl] = useState('');
   const [anonKey, setAnonKey] = useState('');
   const [error, setError] = useState('');
@@ -137,6 +138,26 @@ export function SetupScreen({ onConfigured }: { onConfigured: () => void }) {
               <span>Open Supabase Dashboard</span>
               <ExternalLink className="w-3.5 h-3.5" />
             </a>
+          </div>
+
+          <div className="pt-3 border-t border-zinc-200 dark:border-white/[0.08] flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <p className="text-xs text-zinc-500 dark:text-zinc-400">
+              No Supabase project yet? You can use Skills, scripts, and video export locally on this device.
+            </p>
+            <button
+              type="button"
+              onClick={() => {
+                setGuestMode(true);
+                addToast({
+                  type: 'info',
+                  title: 'Local guest mode active',
+                  message: 'Skills and projects are saved on this device.',
+                });
+              }}
+              className="min-h-[44px] px-4 rounded-xl bg-zinc-100 dark:bg-white/[0.06] border border-zinc-200 dark:border-white/[0.1] text-xs font-semibold text-zinc-800 dark:text-zinc-200 hover:bg-zinc-200 dark:hover:bg-white/[0.1] whitespace-nowrap shrink-0 transition-colors"
+            >
+              Continue without signing in
+            </button>
           </div>
         </form>
       </div>

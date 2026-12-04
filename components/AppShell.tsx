@@ -9,6 +9,7 @@ import {
   fetchUserProfile,
   getSupabaseClient,
   hasSupabaseEnv,
+  syncAndMergeSkills,
   syncUnsyncedProjects,
 } from '@/services/supabase';
 import { hasStoredApiKey } from '@/lib/cryptoVault';
@@ -30,9 +31,13 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const user = useAppStore((s) => s.user);
   const profile = useAppStore((s) => s.profile);
   const settings = useAppStore((s) => s.settings);
+  const guestMode = useAppStore((s) => s.guestMode);
 
   const hydrateFromDevice = useAppStore((s) => s.hydrateFromDevice);
   const setAuthSession = useAppStore((s) => s.setAuthSession);
+  const setGuestMode = useAppStore((s) => s.setGuestMode);
+  const setSkills = useAppStore((s) => s.setSkills);
+  const setSkillsSyncState = useAppStore((s) => s.setSkillsSyncState);
   const setHasApiKey = useAppStore((s) => s.setHasApiKey);
   const addToast = useAppStore((s) => s.addToast);
 
@@ -106,12 +111,14 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     };
   }, [hydrateFromDevice, setHasApiKey, addToast]);
 
-  // 1b. Background auto-retry for unsynced local projects on reconnect / focus
+  const userId = user?.id ?? null;
+
+  // 1b. Background auto-retry for unsynced local projects & Skills on reconnect / focus
   useEffect(() => {
-    if (!user?.id) return;
+    if (!userId) return;
     const retrySync = () => {
       if (typeof navigator !== 'undefined' && !navigator.onLine) return;
-      syncUnsyncedProjects(user.id)
+      syncUnsyncedProjects(userId)
         .then((res) => {
           if (res.syncedCount > 0) {
             addToast({
@@ -125,6 +132,15 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         .catch(() => {
           // Will retry on next online/focus event
         });
+
+      syncAndMergeSkills(userId)
+        .then((res) => {
+          setSkills(res.skills);
+          setSkillsSyncState(res.status, res.error?.formatted ?? null);
+        })
+        .catch(() => {
+          // Non-fatal
+        });
     };
 
     window.addEventListener('online', retrySync);
@@ -133,7 +149,26 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       window.removeEventListener('online', retrySync);
       window.removeEventListener('focus', retrySync);
     };
-  }, [user?.id, addToast]);
+  }, [userId, addToast, setSkills, setSkillsSyncState]);
+
+  // 1c. Load and merge private Skills on device hydration / auth transition
+  useEffect(() => {
+    if (!hydrated || envReady === null) return;
+    let active = true;
+    syncAndMergeSkills(userId)
+      .then((res) => {
+        if (!active) return;
+        setSkills(res.skills);
+        setSkillsSyncState(res.status, res.error?.formatted ?? null);
+      })
+      .catch(() => {
+        if (!active) return;
+        setSkillsSyncState('failed', 'Could not load Skills.');
+      });
+    return () => {
+      active = false;
+    };
+  }, [hydrated, envReady, userId, setSkills, setSkillsSyncState]);
 
   // 2. Apply Theme (Dark / Light / System) and Low-End Mode class to <html>
   useEffect(() => {
@@ -228,7 +263,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     );
   }
 
-  if (!envReady) {
+  if (!envReady && !guestMode) {
     return (
       <ErrorBoundary>
         <ToastContainer />
@@ -237,7 +272,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     );
   }
 
-  if (!authChecked) {
+  if (envReady && !authChecked && !guestMode) {
     return (
       <div className="min-h-screen bg-[#f6f7f9] dark:bg-[#09090b] flex items-center justify-center p-6">
         <div className="w-full max-w-sm space-y-4">
@@ -248,7 +283,16 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     );
   }
 
-  if (!user) {
+  if (!user && (!guestMode || pathname === '/auth')) {
+    if (!envReady) {
+      return (
+        <ErrorBoundary>
+          <ToastContainer />
+          <SetupScreen onConfigured={() => setEnvReady(hasSupabaseEnv())} />
+        </ErrorBoundary>
+      );
+    }
+
     const prefillEmail =
       typeof window !== 'undefined' && pathname === '/auth'
         ? new URLSearchParams(window.location.search).get('email') ?? ''
@@ -267,8 +311,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const isNew = pathname === '/new';
   const isProfile = pathname === '/profile' || pathname === '/settings';
 
-  const displayName =
-    profile?.name || user.email?.split('@')[0] || 'Creator';
+  const displayName = user
+    ? profile?.name || user.email?.split('@')[0] || 'Creator'
+    : 'Guest';
   const initials = displayName.slice(0, 2).toUpperCase();
 
   return (
@@ -338,10 +383,23 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                   {displayName}
                 </p>
                 <p className="text-[11px] text-zinc-500 dark:text-zinc-400 truncate">
-                  {user.email}
+                  {user?.email || 'Local only (this device)'}
                 </p>
               </div>
             </Link>
+
+            {!user && (
+              <button
+                type="button"
+                onClick={() => {
+                  setGuestMode(false);
+                  router.push('/auth');
+                }}
+                className="w-full min-h-[44px] px-3 rounded-xl bg-zinc-100 dark:bg-white/[0.06] border border-zinc-200 dark:border-white/[0.08] text-xs font-semibold text-zinc-800 dark:text-zinc-200 hover:bg-zinc-200 dark:hover:bg-white/[0.1] transition-colors"
+              >
+                {envReady ? 'Sign in to sync' : 'Connect Supabase to sync'}
+              </button>
+            )}
           </div>
         </aside>
 

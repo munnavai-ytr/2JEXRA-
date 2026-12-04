@@ -12,6 +12,8 @@ import {
   ProjectRecord,
   RecentAccount,
   SaveErrorInfo,
+  SkillRecord,
+  SkillSnapshot,
   ToastItem,
   VideoTemplate,
 } from '@/lib/types';
@@ -22,6 +24,7 @@ import { loadCachedValue, saveCachedValue } from '@/lib/cryptoVault';
 const SETTINGS_STORAGE_KEY = 'jexra_app_settings_v1';
 const RECENT_ACCOUNTS_KEY = 'jexra_recent_accounts_v1';
 const CACHED_MODELS_ID = 'gemini_models_cache_v1';
+const GUEST_MODE_KEY = 'jexra_guest_mode_v1';
 
 export function detectLowEndDevice(): boolean {
   if (typeof navigator === 'undefined') return false;
@@ -71,6 +74,13 @@ interface AppState {
   user: User | null;
   profile: Profile | null;
   recentAccounts: RecentAccount[];
+  guestMode: boolean;
+
+  // Private Skills (local-first + optional Supabase sync)
+  skills: SkillRecord[];
+  skillsLoaded: boolean;
+  skillsSyncStatus: 'local' | 'synced' | 'failed';
+  skillsSyncError: string | null;
 
   // BYOK & Models
   hasApiKey: boolean;
@@ -95,6 +105,10 @@ interface AppState {
   // Actions
   hydrateFromDevice: () => Promise<void>;
   setAuthSession: (user: User | null, profile: Profile | null) => void;
+  setGuestMode: (enabled: boolean) => void;
+  setSkills: (skills: SkillRecord[]) => void;
+  upsertSkillInStore: (skill: SkillRecord) => void;
+  setSkillsSyncState: (status: 'local' | 'synced' | 'failed', error?: string | null) => void;
   setProfile: (profile: Profile | null) => void;
   setHasApiKey: (exists: boolean, updatedAt?: string | null) => void;
   setModels: (models: GeminiModel[]) => Promise<void>;
@@ -139,6 +153,12 @@ export const useAppStore = create<AppState>((set, get) => ({
   user: null,
   profile: null,
   recentAccounts: [],
+  guestMode: false,
+
+  skills: [],
+  skillsLoaded: false,
+  skillsSyncStatus: 'local',
+  skillsSyncError: null,
 
   hasApiKey: false,
   apiKeyUpdatedAt: null,
@@ -196,17 +216,68 @@ export const useAppStore = create<AppState>((set, get) => ({
       recent = [];
     }
 
+    let storedGuestMode = false;
+    try {
+      storedGuestMode = window.localStorage.getItem(GUEST_MODE_KEY) === '1';
+    } catch {
+      storedGuestMode = false;
+    }
+
     const cachedModels = (await loadCachedValue<GeminiModel[]>(CACHED_MODELS_ID)) ?? [];
 
     set({
       settings: loadedSettings,
       recentAccounts: recent,
       models: cachedModels,
+      guestMode: storedGuestMode,
       hydrated: true,
     });
   },
 
+  setGuestMode: (enabled) => {
+    if (typeof window !== 'undefined') {
+      try {
+        if (enabled) {
+          window.localStorage.setItem(GUEST_MODE_KEY, '1');
+        } else {
+          window.localStorage.removeItem(GUEST_MODE_KEY);
+        }
+      } catch {
+        // Ignore storage error
+      }
+    }
+    set({ guestMode: enabled });
+  },
+
+  setSkills: (skills) => set({ skills, skillsLoaded: true }),
+
+  upsertSkillInStore: (skill) => {
+    set((state) => {
+      const idx = state.skills.findIndex((item) => item.id === skill.id);
+      const next =
+        idx >= 0
+          ? state.skills.map((item) => (item.id === skill.id ? skill : item))
+          : [skill, ...state.skills];
+      return {
+        skills: next.sort(
+          (a, b) => Date.parse(b.updatedAt || '') - Date.parse(a.updatedAt || '')
+        ),
+        skillsLoaded: true,
+      };
+    });
+  },
+
+  setSkillsSyncState: (skillsSyncStatus, error = null) =>
+    set({ skillsSyncStatus, skillsSyncError: error }),
+
   setAuthSession: (user, profile) => {
+    if (user && typeof window !== 'undefined') {
+      try {
+        window.localStorage.removeItem(GUEST_MODE_KEY);
+      } catch {
+        // Ignore storage error
+      }
+    }
     set((state) => {
       let updatedRecent = state.recentAccounts;
       if (user?.email) {
@@ -227,6 +298,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         user,
         profile,
         authChecked: true,
+        guestMode: user ? false : state.guestMode,
         recentAccounts: updatedRecent,
       };
     });
@@ -340,6 +412,11 @@ export const useAppStore = create<AppState>((set, get) => ({
       ? GeneratedVideoCodeDocumentSchema.safeParse(sceneObj.generatedCode)
       : null;
 
+    const rawSkillSnapshot =
+      sceneObj.skillSnapshot && typeof sceneObj.skillSnapshot === 'object'
+        ? (sceneObj.skillSnapshot as SkillSnapshot)
+        : null;
+
     set({
       draft: {
         id: project.id,
@@ -365,6 +442,17 @@ export const useAppStore = create<AppState>((set, get) => ({
           typeof sceneObj.uploadedTextPreview === 'string' ? sceneObj.uploadedTextPreview : '',
         uploadedImageDataUrl:
           typeof sceneObj.uploadedImagePreview === 'string' ? sceneObj.uploadedImagePreview : '',
+        selectedSkillId:
+          typeof sceneObj.skillId === 'string' ? sceneObj.skillId : rawSkillSnapshot?.id ?? null,
+        skillSnapshot: rawSkillSnapshot,
+        originalIdeaOrScript:
+          typeof sceneObj.originalIdeaOrScript === 'string'
+            ? sceneObj.originalIdeaOrScript
+            : undefined,
+        polishedIdeaOrScript:
+          typeof sceneObj.polishedIdeaOrScript === 'string'
+            ? sceneObj.polishedIdeaOrScript
+            : undefined,
         generatedScene: parsedGenerated?.success ? parsedGenerated.data : null,
         generatedCode: parsedGeneratedCode?.success ? parsedGeneratedCode.data : null,
         generatedModelUsed:

@@ -10,6 +10,48 @@ export type VideoResolution = '480p' | '720p' | '1080p';
 export type VideoFps = 24 | 30;
 export type ThemePreference = 'dark' | 'light' | 'system';
 
+export type SkillCategory =
+  | 'General'
+  | 'Kids Story'
+  | 'Religious Story'
+  | 'Educational Story'
+  | 'Science Story'
+  | 'Music'
+  | 'Business'
+  | 'Technology'
+  | 'Others';
+
+export type SkillPlatform =
+  | 'YouTube Shorts'
+  | 'YouTube Video'
+  | 'TikTok'
+  | 'Instagram Reels'
+  | 'Facebook'
+  | 'Others';
+
+export interface SkillRecord {
+  id: string;
+  name: string;
+  description: string;
+  category: SkillCategory;
+  targetPlatform: SkillPlatform;
+  polishingPrompt: string;
+  createdAt: string;
+  updatedAt: string;
+  deleted: boolean;
+  synced: boolean;
+  syncError?: string;
+  ownerId?: string;
+}
+
+export interface SkillSnapshot {
+  id: string;
+  name: string;
+  category?: SkillCategory;
+  targetPlatform?: SkillPlatform;
+  polishingPrompt: string;
+}
+
 export interface Profile {
   id: string;
   name: string | null;
@@ -35,6 +77,10 @@ export interface ProjectSceneData {
   generatedScene?: SceneDocument;
   generatedCode?: GeneratedVideoCodeDocument;
   generatedModelUsed?: string;
+  skillId?: string;
+  skillSnapshot?: SkillSnapshot;
+  originalIdeaOrScript?: string;
+  polishedIdeaOrScript?: string;
 }
 
 export interface ProjectRecord {
@@ -230,6 +276,10 @@ export interface NewProjectDraft {
   uploadedTextContent: string;
   uploadedImageDataUrl: string;
   templateId?: string;
+  selectedSkillId?: string | null;
+  skillSnapshot?: SkillSnapshot | null;
+  originalIdeaOrScript?: string;
+  polishedIdeaOrScript?: string;
   generatedScene: SceneDocument | null;
   generatedCode: GeneratedVideoCodeDocument | null;
   generatedModelUsed: string | null;

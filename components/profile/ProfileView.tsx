@@ -21,9 +21,10 @@ import {
   Search,
   Settings,
   Trash2,
+  Wand2,
   X,
 } from 'lucide-react';
-import { AspectRatio, ProjectRecord, ProjectStatus } from '@/lib/types';
+import { AspectRatio, ProjectRecord, ProjectStatus, SkillSnapshot } from '@/lib/types';
 import {
   GeneratedVideoCodeDocument,
   GeneratedVideoCodeDocumentSchema,
@@ -34,6 +35,7 @@ import {
   deleteUserProject,
   duplicateUserProject,
   fetchAndMergeUserProjects,
+  hasSupabaseEnv,
   renameUserProject,
   syncUnsyncedProjects,
   updateUserProfile,
@@ -42,12 +44,14 @@ import {
   loadAllExports,
   loadAllProjectThumbnails,
   loadExportedVideoBlob,
+  loadLocalProjects,
   saveProjectThumbnail,
 } from '@/lib/cryptoVault';
 import { renderSceneThumbnailDataUrl } from '@/src/lib/renderer';
 import { useAppStore } from '@/store/useAppStore';
 import { ProjectListSkeleton } from '@/components/Skeleton';
 import { ExportModal } from '@/components/preview/ExportModal';
+import { ProjectSkillDetailsModal } from '@/components/skills/ProjectSkillDetailsModal';
 
 function parseProjectSceneObj(project: ProjectRecord): Record<string, unknown> | null {
   if (typeof project.scene === 'string') {
@@ -76,6 +80,30 @@ function extractSceneDoc(project: ProjectRecord): SceneDocument | null {
   return parsed.success ? parsed.data : null;
 }
 
+function extractSkillDetails(project: ProjectRecord): {
+  skillSnapshot: SkillSnapshot | null;
+  originalIdeaOrScript?: string;
+  polishedIdeaOrScript?: string;
+} {
+  const sceneObj = parseProjectSceneObj(project);
+  if (!sceneObj) {
+    return { skillSnapshot: null };
+  }
+  const skillSnapshot =
+    sceneObj.skillSnapshot && typeof sceneObj.skillSnapshot === 'object'
+      ? (sceneObj.skillSnapshot as SkillSnapshot)
+      : null;
+  const originalIdeaOrScript =
+    typeof sceneObj.originalIdeaOrScript === 'string'
+      ? sceneObj.originalIdeaOrScript
+      : undefined;
+  const polishedIdeaOrScript =
+    typeof sceneObj.polishedIdeaOrScript === 'string'
+      ? sceneObj.polishedIdeaOrScript
+      : undefined;
+  return { skillSnapshot, originalIdeaOrScript, polishedIdeaOrScript };
+}
+
 function formatShortDate(iso: string): string {
   const date = new Date(iso);
   const diffMs = Date.now() - date.getTime();
@@ -98,10 +126,12 @@ const VIRTUAL_BATCH_SIZE = 20;
 export function ProfileView() {
   const router = useRouter();
   const user = useAppStore((s) => s.user);
+  const guestMode = useAppStore((s) => s.guestMode);
   const profile = useAppStore((s) => s.profile);
   const projects = useAppStore((s) => s.projects);
   const projectsLoading = useAppStore((s) => s.projectsLoading);
 
+  const setGuestMode = useAppStore((s) => s.setGuestMode);
   const setProfile = useAppStore((s) => s.setProfile);
   const setProjects = useAppStore((s) => s.setProjects);
   const setProjectsLoading = useAppStore((s) => s.setProjectsLoading);
@@ -136,6 +166,12 @@ export function ProfileView() {
     projectId: string;
     generatedCode?: GeneratedVideoCodeDocument | null;
     sceneDoc?: SceneDocument | null;
+  } | null>(null);
+  const [skillDetailsTarget, setSkillDetailsTarget] = useState<{
+    project: ProjectRecord;
+    skillSnapshot: SkillSnapshot | null;
+    originalIdeaOrScript?: string;
+    polishedIdeaOrScript?: string;
   } | null>(null);
 
   // UI-only menu state for project card 3-dot dropdown
@@ -179,14 +215,28 @@ export function ProfileView() {
     setExportCounts(latestExportByProj);
   }, []);
 
+  const userId = user?.id ?? null;
+
   const refreshProjects = useCallback(
     async (opts?: { showLoader?: boolean; attemptSync?: boolean }) => {
-      if (!user) return;
+      if (!userId && !guestMode) return;
       if (opts?.showLoader) setProjectsLoading(true);
 
       try {
+        if (!userId) {
+          const localGuest = await loadLocalProjects('guest');
+          setProjects(
+            localGuest
+              .map((r) => ({ ...r, unsynced: false }))
+              .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())
+          );
+          setFetchError('');
+          await refreshLocalMetadata();
+          return;
+        }
+
         if (opts?.attemptSync && (typeof navigator === 'undefined' || navigator.onLine)) {
-          const syncRes = await syncUnsyncedProjects(user.id);
+          const syncRes = await syncUnsyncedProjects(userId);
           if (syncRes.syncedCount > 0) {
             addToast({
               type: 'success',
@@ -204,7 +254,7 @@ export function ProfileView() {
           }
         }
 
-        const { projects: merged, remoteError } = await fetchAndMergeUserProjects(user.id);
+        const { projects: merged, remoteError } = await fetchAndMergeUserProjects(userId);
         setProjects(merged);
 
         if (remoteError) {
@@ -227,12 +277,12 @@ export function ProfileView() {
         setProjectsLoading(false);
       }
     },
-    [user, setProjects, setProjectsLoading, setLastSaveError, addToast, refreshLocalMetadata]
+    [userId, guestMode, setProjects, setProjectsLoading, setLastSaveError, addToast, refreshLocalMetadata]
   );
 
   // Refetch on route enter + window focus
   useEffect(() => {
-    if (!user) return;
+    if (!userId && !guestMode) return;
     let active = true;
 
     Promise.resolve().then(() => {
@@ -256,7 +306,7 @@ export function ProfileView() {
       window.removeEventListener('focus', onFocus);
       window.removeEventListener('online', onOnline);
     };
-  }, [user, refreshProjects]);
+  }, [userId, guestMode, refreshProjects]);
 
   // Lazily render and cache first-frame thumbnails in IndexedDB for projects with scenes
   useEffect(() => {
@@ -347,7 +397,9 @@ export function ProfileView() {
     [projects]
   );
 
-  const displayName = profile?.name || user?.email?.split('@')[0] || 'Creator';
+  const displayName = user
+    ? profile?.name || user.email?.split('@')[0] || 'Creator'
+    : 'Guest';
   const initials = displayName.slice(0, 2).toUpperCase();
 
   const handleSaveName = async (e: React.FormEvent) => {
@@ -371,7 +423,7 @@ export function ProfileView() {
   };
 
   const handleManualSync = async () => {
-    if (!user) return;
+    if (!userId && !guestMode) return;
     setSyncingNow(true);
     await refreshProjects({ showLoader: false, attemptSync: true });
     setSyncingNow(false);
@@ -451,10 +503,11 @@ export function ProfileView() {
   };
 
   const handleDeleteProject = async (projectId: string) => {
-    if (!user) return;
+    const owner = user?.id || (guestMode ? 'guest' : null);
+    if (!owner) return;
     setDeletingId(projectId);
     try {
-      await deleteUserProject(user.id, projectId);
+      await deleteUserProject(owner, projectId);
       setProjects(projects.filter((p) => p.id !== projectId));
       setConfirmDeleteId(null);
       addToast({ type: 'success', title: 'Project deleted' });
@@ -568,23 +621,43 @@ export function ProfileView() {
                     <h1 className="text-xl sm:text-2xl font-display font-bold text-zinc-900 dark:text-zinc-50 truncate">
                       {displayName}
                     </h1>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setNameDraft(displayName);
-                        setEditingName(true);
-                      }}
-                      aria-label="Edit display name"
-                      className="min-h-[44px] min-w-[44px] rounded-xl text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200 flex items-center justify-center transition-colors shrink-0"
-                    >
-                      <Edit3 className="w-4 h-4" />
-                    </button>
+                    {user && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setNameDraft(displayName);
+                          setEditingName(true);
+                        }}
+                        aria-label="Edit display name"
+                        className="min-h-[44px] min-w-[44px] rounded-xl text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200 flex items-center justify-center transition-colors shrink-0"
+                      >
+                        <Edit3 className="w-4 h-4" />
+                      </button>
+                    )}
                   </div>
                 )}
 
-                <p className="text-xs sm:text-sm text-zinc-500 dark:text-zinc-400 truncate">
-                  {user?.email}
-                </p>
+                {user?.email ? (
+                  <p className="text-xs sm:text-sm text-zinc-500 dark:text-zinc-400 truncate">
+                    {user.email}
+                  </p>
+                ) : (
+                  <div className="flex flex-wrap items-center gap-2 mt-0.5">
+                    <span className="text-xs text-zinc-500 dark:text-zinc-400">
+                      Local only (this device)
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setGuestMode(false);
+                        router.push('/auth');
+                      }}
+                      className="text-xs font-semibold text-[#F5C451] hover:underline"
+                    >
+                      {hasSupabaseEnv() ? 'Sign in to sync' : 'Connect Supabase'}
+                    </button>
+                  </div>
+                )}
               </div>
             </div>
 
@@ -827,6 +900,12 @@ export function ProfileView() {
               const isMenuOpen = openMenuId === project.id;
               const thumbUrl = thumbnails[project.id];
               const savedExportId = exportCounts[project.id];
+              const skillMeta = extractSkillDetails(project);
+              const hasSkillDetails = Boolean(
+                skillMeta.skillSnapshot ||
+                  skillMeta.originalIdeaOrScript ||
+                  skillMeta.polishedIdeaOrScript
+              );
 
               return (
                 <article
@@ -935,6 +1014,13 @@ export function ProfileView() {
                               </span>
                             )}
 
+                            {skillMeta.skillSnapshot && (
+                              <span className="px-2 py-0.5 rounded-md bg-[#F5C451]/10 border border-[#F5C451]/25 text-[#F5C451] font-medium inline-flex items-center gap-1 max-w-[160px] truncate">
+                                <Wand2 className="w-3 h-3 shrink-0" />
+                                <span className="truncate">{skillMeta.skillSnapshot.name}</span>
+                              </span>
+                            )}
+
                             <span className="text-zinc-400 dark:text-zinc-500 font-mono">
                               · {project.duration} · {formatShortDate(project.created_at)}
                             </span>
@@ -978,6 +1064,24 @@ export function ProfileView() {
                             <FolderOpen className="w-4 h-4 text-[#F5C451]" />
                             <span>Open in Studio</span>
                           </button>
+
+                          {hasSkillDetails && (
+                            <button
+                              type="button"
+                              role="menuitem"
+                              onClick={() => {
+                                setOpenMenuId(null);
+                                setSkillDetailsTarget({
+                                  project,
+                                  ...skillMeta,
+                                });
+                              }}
+                              className="w-full min-h-[44px] px-3 rounded-xl text-left text-xs font-medium text-zinc-800 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.06] flex items-center gap-2.5"
+                            >
+                              <Wand2 className="w-4 h-4 text-[#F5C451]" />
+                              <span>View polish details</span>
+                            </button>
+                          )}
 
                           <button
                             type="button"
@@ -1111,6 +1215,26 @@ export function ProfileView() {
           sceneDoc={exportTarget.sceneDoc}
           onClose={() => setExportTarget(null)}
           onExportSaved={() => void refreshLocalMetadata()}
+        />
+      )}
+
+      {skillDetailsTarget && (
+        <ProjectSkillDetailsModal
+          open={Boolean(skillDetailsTarget)}
+          skillSnapshot={skillDetailsTarget.skillSnapshot}
+          originalText={skillDetailsTarget.originalIdeaOrScript}
+          polishedText={skillDetailsTarget.polishedIdeaOrScript}
+          onClose={() => setSkillDetailsTarget(null)}
+          onGenerateWithoutSkill={() => {
+            const target = skillDetailsTarget.project;
+            setSkillDetailsTarget(null);
+            prefillFromProject(target);
+            useAppStore.getState().setDraft({
+              selectedSkillId: null,
+              skillSnapshot: null,
+            });
+            router.push('/new?generateRaw=1');
+          }}
         />
       )}
     </div>

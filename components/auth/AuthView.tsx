@@ -19,6 +19,7 @@ export function AuthView({ initialEmail = '' }: { initialEmail?: string }) {
   const recentAccounts = useAppStore((s) => s.recentAccounts);
   const removeRecentAccount = useAppStore((s) => s.removeRecentAccount);
   const setAuthSession = useAppStore((s) => s.setAuthSession);
+  const setGuestMode = useAppStore((s) => s.setGuestMode);
   const addToast = useAppStore((s) => s.addToast);
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -281,6 +282,26 @@ export function AuthView({ initialEmail = '' }: { initialEmail?: string }) {
             <span>{mode === 'signin' ? 'Sign In' : 'Create Account'}</span>
           </button>
         </form>
+
+        <div className="mt-4 pt-4 border-t border-zinc-200 dark:border-white/[0.08] space-y-2 text-center">
+          <button
+            type="button"
+            onClick={() => {
+              setGuestMode(true);
+              addToast({
+                type: 'info',
+                title: 'Continuing as Guest',
+                message: 'Your Skills and projects will stay saved on this device.',
+              });
+            }}
+            className="w-full min-h-[44px] rounded-xl bg-zinc-100 dark:bg-white/[0.06] border border-zinc-200 dark:border-white/[0.1] text-xs font-semibold text-zinc-800 dark:text-zinc-200 hover:bg-zinc-200 dark:hover:bg-white/[0.1] transition-colors"
+          >
+            Continue as Guest (Local only)
+          </button>
+          <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
+            Sign in anytime later to sync Skills &amp; projects across devices.
+          </p>
+        </div>
       </div>
     </div>
   );
