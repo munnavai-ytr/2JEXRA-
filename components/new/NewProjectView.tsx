@@ -578,6 +578,8 @@ export function NewProjectView() {
     }
 
     try {
+      const selectedQuality =
+        settings.quality ?? (settings.reviewWithAi ? 'best' : 'fast');
       const { generatedCode, modelUsed } = await generateVideoProject({
         title: draft.title,
         mode: draft.mode,
@@ -591,6 +593,7 @@ export function NewProjectView() {
         duration: draft.duration,
         customDurationSeconds: draft.customDurationSeconds,
         resolution: settings.defaultResolution,
+        quality: selectedQuality,
         model: modelToUse || undefined,
         signal: controller.signal,
         onProgress: (p) => setGenProgress(p),
@@ -937,9 +940,9 @@ Rules:
 
   const activeChecklistStep = useMemo(() => {
     const pct = genProgress.percent ?? 0;
-    if (pct >= 85) return 3;
-    if (pct >= 15) return 2;
-    if (pct >= 5) return 1;
+    if (pct >= 80) return 3;
+    if (pct >= 30) return 2;
+    if (pct >= 10) return 1;
     return 0;
   }, [genProgress.percent]);
 

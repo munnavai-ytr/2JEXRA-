@@ -29,7 +29,7 @@ import {
 } from '@/lib/sceneSchema';
 import { LlmProvider } from '@/lib/llm/provider';
 import { resolveProvider } from './reliableGemini';
-import { AspectRatio, DurationPreset, ProjectMode, ToastItem, VideoResolution } from '@/lib/types';
+import { AspectRatio, DurationPreset, ProjectMode, QualityMode, ToastItem, VideoResolution } from '@/lib/types';
 import { useAppStore } from '@/store/useAppStore';
 import { generateBlueprint, regenerateSingleShotBlueprint, sanitizeBlueprintShot } from './blueprint';
 import { resolveBlueprintArt } from './illustrator';
@@ -68,6 +68,7 @@ export interface GenerateVideoInput {
   duration: DurationPreset;
   customDurationSeconds?: number;
   resolution: VideoResolution;
+  quality?: QualityMode;
   model?: string;
   signal?: AbortSignal;
   onProgress?: (progress: GenerationProgress) => void;
@@ -189,7 +190,8 @@ export async function runStudioEngine(
   const provider = resolveProvider(input.provider, input.transport);
   const storeSettings = useAppStore.getState().settings;
   const qualityMode =
-    storeSettings.quality === 'best' || storeSettings.reviewWithAi ? 'best' : 'fast';
+    input.quality ??
+    (storeSettings.quality === 'best' || storeSettings.reviewWithAi ? 'best' : 'fast');
 
   const report = new ReportAccumulator();
   report.qualityMode = qualityMode;

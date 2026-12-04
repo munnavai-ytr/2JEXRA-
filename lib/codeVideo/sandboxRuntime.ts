@@ -10,6 +10,8 @@ export interface SandboxRenderStats {
   nonBlank: boolean;
   lumaSpread: number;
   sampleHash: number;
+  distinctBuckets?: number;
+  edgeClipped?: boolean;
 }
 
 export interface SandboxRenderResult {
@@ -63,24 +65,46 @@ SAFE_MATH.random = seededRandom;
 
 function computeStats(w, h) {
   try {
-    var sw = 16, sh = 16;
+    var sw = 24, sh = 24;
     var tmp = new OffscreenCanvas(sw, sh);
     var tctx = tmp.getContext('2d');
-    if (!tctx) return { nonBlank: true, lumaSpread: 1, sampleHash: 1 };
+    if (!tctx) return { nonBlank: true, lumaSpread: 1, sampleHash: 1, distinctBuckets: 8, edgeClipped: false };
     tctx.drawImage(canvas, 0, 0, w, h, 0, 0, sw, sh);
     var data = tctx.getImageData(0, 0, sw, sh).data;
     var minL = 255, maxL = 0, hash = 2166136261;
-    for (var i = 0; i < data.length; i += 4) {
-      var lum = 0.2126 * data[i] + 0.7152 * data[i + 1] + 0.0722 * data[i + 2];
-      if (lum < minL) minL = lum;
-      if (lum > maxL) maxL = lum;
-      hash ^= ((data[i] & 248) << 8) | ((data[i + 1] & 248) << 3) | (data[i + 2] >> 3);
-      hash = Math.imul(hash, 16777619);
+    var buckets = new Set();
+    var lums = new Float32Array(sw * sh);
+    for (var py = 0; py < sh; py++) {
+      for (var px = 0; px < sw; px++) {
+        var idx = (py * sw + px) * 4;
+        var lum = 0.2126 * data[idx] + 0.7152 * data[idx + 1] + 0.0722 * data[idx + 2];
+        lums[py * sw + px] = lum;
+        if (lum < minL) minL = lum;
+        if (lum > maxL) maxL = lum;
+        buckets.add(Math.floor(lum / 16));
+        hash ^= ((data[idx] & 248) << 8) | ((data[idx + 1] & 248) << 3) | (data[idx + 2] >> 3);
+        hash = Math.imul(hash, 16777619);
+      }
+    }
+    var sharpEdgeHits = 0;
+    for (var bx = 0; bx < sw; bx++) {
+      if (Math.abs(lums[bx] - lums[sw + bx]) > 55) sharpEdgeHits++;
+      if (Math.abs(lums[(sh - 1) * sw + bx] - lums[(sh - 2) * sw + bx]) > 55) sharpEdgeHits++;
+    }
+    for (var by = 1; by < sh - 1; by++) {
+      if (Math.abs(lums[by * sw] - lums[by * sw + 1]) > 55) sharpEdgeHits++;
+      if (Math.abs(lums[by * sw + (sw - 1)] - lums[by * sw + (sw - 2)]) > 55) sharpEdgeHits++;
     }
     var spread = (maxL - minL) / 255;
-    return { nonBlank: spread > 0.012, lumaSpread: spread, sampleHash: (hash >>> 0) };
+    return {
+      nonBlank: spread > 0.015 && buckets.size >= 2,
+      lumaSpread: spread,
+      sampleHash: (hash >>> 0),
+      distinctBuckets: buckets.size,
+      edgeClipped: sharpEdgeHits >= 4
+    };
   } catch (e) {
-    return { nonBlank: true, lumaSpread: 0.5, sampleHash: 1 };
+    return { nonBlank: true, lumaSpread: 0.5, sampleHash: 1, distinctBuckets: 4, edgeClipped: false };
   }
 }
 
@@ -443,7 +467,7 @@ export function buildSandboxIframeSrcdoc(bootstrapSessionId: string): string {
         var stats = undefined;
         if (msg.inspectStats) {
           try {
-            var sw = 16, sh = 16;
+            var sw = 24, sh = 24;
             var tc = document.createElement('canvas');
             tc.width = sw;
             tc.height = sh;
@@ -451,17 +475,39 @@ export function buildSandboxIframeSrcdoc(bootstrapSessionId: string): string {
             tctx.drawImage(fallbackCanvas, 0, 0, w, h, 0, 0, sw, sh);
             var data = tctx.getImageData(0, 0, sw, sh).data;
             var minL = 255, maxL = 0, hash = 2166136261;
-            for (var k = 0; k < data.length; k += 4) {
-              var lum = 0.2126 * data[k] + 0.7152 * data[k + 1] + 0.0722 * data[k + 2];
-              if (lum < minL) minL = lum;
-              if (lum > maxL) maxL = lum;
-              hash ^= ((data[k] & 248) << 8) | ((data[k + 1] & 248) << 3) | (data[k + 2] >> 3);
-              hash = Math.imul(hash, 16777619);
+            var buckets = new Set();
+            var lums = new Float32Array(sw * sh);
+            for (var py = 0; py < sh; py++) {
+              for (var px = 0; px < sw; px++) {
+                var idx = (py * sw + px) * 4;
+                var lum = 0.2126 * data[idx] + 0.7152 * data[idx + 1] + 0.0722 * data[idx + 2];
+                lums[py * sw + px] = lum;
+                if (lum < minL) minL = lum;
+                if (lum > maxL) maxL = lum;
+                buckets.add(Math.floor(lum / 16));
+                hash ^= ((data[idx] & 248) << 8) | ((data[idx + 1] & 248) << 3) | (data[idx + 2] >> 3);
+                hash = Math.imul(hash, 16777619);
+              }
+            }
+            var sharpEdgeHits = 0;
+            for (var bx = 0; bx < sw; bx++) {
+              if (Math.abs(lums[bx] - lums[sw + bx]) > 55) sharpEdgeHits++;
+              if (Math.abs(lums[(sh - 1) * sw + bx] - lums[(sh - 2) * sw + bx]) > 55) sharpEdgeHits++;
+            }
+            for (var by = 1; by < sh - 1; by++) {
+              if (Math.abs(lums[by * sw] - lums[by * sw + 1]) > 55) sharpEdgeHits++;
+              if (Math.abs(lums[by * sw + (sw - 1)] - lums[by * sw + (sw - 2)]) > 55) sharpEdgeHits++;
             }
             var spread = (maxL - minL) / 255;
-            stats = { nonBlank: spread > 0.012, lumaSpread: spread, sampleHash: (hash >>> 0) };
+            stats = {
+              nonBlank: spread > 0.015 && buckets.size >= 2,
+              lumaSpread: spread,
+              sampleHash: (hash >>> 0),
+              distinctBuckets: buckets.size,
+              edgeClipped: sharpEdgeHits >= 4
+            };
           } catch (_stErr) {
-            stats = { nonBlank: true, lumaSpread: 0.5, sampleHash: 1 };
+            stats = { nonBlank: true, lumaSpread: 0.5, sampleHash: 1, distinctBuckets: 4, edgeClipped: false };
           }
         }
         var bitmap = await createImageBitmap(fallbackCanvas);
@@ -773,33 +819,111 @@ export class SandboxedCodeRenderer {
   }
 }
 
+export type VisualVerificationStatus = 'verified' | 'failed' | 'skipped_non_browser';
+
+export interface SampleFrameCheck {
+  label: string;
+  timeSec: number;
+  width: number;
+  height: number;
+  dimensionsMatch: boolean;
+  nonBlank: boolean;
+  lumaSpread: number;
+  sampleHash: number;
+  edgeClipped: boolean;
+}
+
 export interface SandboxVerificationSummary {
+  staticPassed: boolean;
+  visualStatus: VisualVerificationStatus;
+  /** True ONLY when static validation passed AND frames actually rendered in browser sandbox without blank/static/dimension failures. */
   passed: boolean;
   errors: string[];
+  warnings: string[];
   renderedSamples: number;
   animatedBetweenSamples: boolean;
+  blankSamples: number;
+  edgeClipWarnings: number;
+  sampleChecks: SampleFrameCheck[];
+  skipReason?: string;
+}
+
+export interface VerificationCheckpoint {
+  label: string;
+  timeSec: number;
+  sceneId?: string;
+}
+
+export function buildVerificationCheckpoints(
+  doc: GeneratedVideoCodeDocument,
+  includeAllScenes = true
+): VerificationCheckpoint[] {
+  const dur = Math.max(1, doc.meta.totalDuration);
+  const checkpoints: VerificationCheckpoint[] = [
+    { label: 'start', timeSec: Number(Math.min(0.1, dur * 0.04).toFixed(2)) },
+    { label: 'early', timeSec: Number((dur * 0.16).toFixed(2)) },
+    { label: 'early_motion', timeSec: Number(Math.min(dur - 0.1, dur * 0.16 + 0.35).toFixed(2)) },
+    { label: 'middle', timeSec: Number((dur * 0.5).toFixed(2)) },
+    { label: 'later', timeSec: Number((dur * 0.78).toFixed(2)) },
+    { label: 'final', timeSec: Number(Math.max(0.15, dur - 0.3).toFixed(2)) },
+  ];
+
+  if (includeAllScenes && Array.isArray(doc.plan?.scenes)) {
+    const scenes = doc.plan.scenes;
+    const step = scenes.length > 8 ? 2 : 1;
+    for (let i = 0; i < scenes.length; i += step) {
+      const s = scenes[i];
+      const mid = Number(((s.startSec + s.endSec) / 2).toFixed(2));
+      const clamped = Math.max(0.05, Math.min(dur - 0.05, mid));
+      const alreadyClose = checkpoints.some((c) => Math.abs(c.timeSec - clamped) < 0.28);
+      if (!alreadyClose) {
+        checkpoints.push({
+          label: `scene:${s.id}`,
+          timeSec: clamped,
+          sceneId: s.id,
+        });
+      }
+    }
+  }
+
+  return checkpoints.sort((a, b) => a.timeSec - b.timeSec);
 }
 
 export async function verifyCodeInSandbox(
   doc: GeneratedVideoCodeDocument,
-  options: { signal?: AbortSignal } = {}
+  options: { signal?: AbortSignal; sampleAllScenes?: boolean } = {}
 ): Promise<SandboxVerificationSummary> {
   const staticCheck = validateGeneratedVideoCode(doc.code);
   if (!staticCheck.valid) {
     return {
+      staticPassed: false,
+      visualStatus: 'failed',
       passed: false,
       errors: staticCheck.errors,
+      warnings: staticCheck.warnings,
       renderedSamples: 0,
       animatedBetweenSamples: false,
+      blankSamples: 0,
+      edgeClipWarnings: 0,
+      sampleChecks: [],
     };
   }
 
   if (typeof document === 'undefined' || typeof window === 'undefined') {
     return {
-      passed: true,
+      staticPassed: true,
+      visualStatus: 'skipped_non_browser',
+      passed: false,
       errors: [],
+      warnings: [
+        'Visual sandbox rendering was skipped because no browser DOM / Canvas environment is available.',
+      ],
       renderedSamples: 0,
-      animatedBetweenSamples: true,
+      animatedBetweenSamples: false,
+      blankSamples: 0,
+      edgeClipWarnings: 0,
+      sampleChecks: [],
+      skipReason: 'No browser DOM / OffscreenCanvas runtime available in current environment.',
     };
   }
 
@@ -810,26 +934,59 @@ export async function verifyCodeInSandbox(
       { signal: options.signal, frameTimeoutMs: 2500 }
     );
 
-    const dur = Math.max(1, doc.meta.totalDuration);
     const probeW = Math.min(360, doc.meta.width);
     const probeH = Math.max(
       2,
       Math.round((probeW * (doc.meta.height / Math.max(1, doc.meta.width))) / 2) * 2
     );
 
-    const sampleTimes = [0.05, dur * 0.28, dur * 0.58, Math.max(0.1, dur - 0.25)];
-    const hashes: number[] = [];
-    let anyNonBlank = false;
+    const checkpoints = buildVerificationCheckpoints(doc, options.sampleAllScenes !== false);
+    const sampleChecks: SampleFrameCheck[] = [];
+    const errors: string[] = [];
+    const warnings: string[] = [...staticCheck.warnings];
 
-    for (const t of sampleTimes) {
-      const res = await renderer.renderFrame(t, probeW, probeH, {
+    for (const cp of checkpoints) {
+      const res = await renderer.renderFrame(cp.timeSec, probeW, probeH, {
         lowEndMode: true,
         inspectStats: true,
         signal: options.signal,
       });
       try {
-        if (res.stats?.nonBlank) anyNonBlank = true;
-        if (res.stats?.sampleHash !== undefined) hashes.push(res.stats.sampleHash);
+        const bw = res.bitmap.width;
+        const bh = res.bitmap.height;
+        const dimensionsMatch = bw === probeW && bh === probeH;
+        const nonBlank = Boolean(res.stats?.nonBlank);
+        const lumaSpread = res.stats?.lumaSpread ?? 0;
+        const sampleHash = res.stats?.sampleHash ?? 0;
+        const edgeClipped = Boolean(res.stats?.edgeClipped);
+
+        sampleChecks.push({
+          label: cp.label,
+          timeSec: cp.timeSec,
+          width: bw,
+          height: bh,
+          dimensionsMatch,
+          nonBlank,
+          lumaSpread,
+          sampleHash,
+          edgeClipped,
+        });
+
+        if (!dimensionsMatch) {
+          errors.push(
+            `Rendered frame dimension mismatch at ${cp.label} (${cp.timeSec}s): got ${bw}x${bh}, expected ${probeW}x${probeH}.`
+          );
+        }
+        if (!nonBlank) {
+          errors.push(
+            `Blank or uniform frame detected at ${cp.label} (t=${cp.timeSec}s, spread=${lumaSpread.toFixed(3)}).`
+          );
+        }
+        if (edgeClipped) {
+          warnings.push(
+            `Possible edge-clipping or unsafe margin overflow at ${cp.label} (t=${cp.timeSec}s).`
+          );
+        }
       } finally {
         try {
           res.bitmap.close();
@@ -839,29 +996,52 @@ export async function verifyCodeInSandbox(
       }
     }
 
-    const uniqueHashes = new Set(hashes);
+    const uniqueHashes = new Set(sampleChecks.map((s) => s.sampleHash));
     const animated = uniqueHashes.size >= 2;
-    const errors: string[] = [];
-    if (!anyNonBlank) {
-      errors.push('Rendered frames appear completely blank or solid uniform color.');
-    }
+    const earlyA = sampleChecks.find((s) => s.label === 'early');
+    const earlyB = sampleChecks.find((s) => s.label === 'early_motion');
+    const intraSceneStatic =
+      Boolean(earlyA && earlyB && earlyA.sampleHash === earlyB.sampleHash);
+
     if (!animated) {
-      errors.push('Rendered frames are static across timestamps (no animation detected).');
+      errors.push(
+        `Rendered frames are completely static across ${sampleChecks.length} timestamps (no animation detected).`
+      );
+    } else if (intraSceneStatic) {
+      warnings.push(
+        'Early intra-scene check showed identical frames across +0.35s; scene entrance may be frozen.'
+      );
     }
 
+    const blankSamples = sampleChecks.filter((s) => !s.nonBlank).length;
+    const edgeClipWarnings = sampleChecks.filter((s) => s.edgeClipped).length;
+    const passed = errors.length === 0;
+
     return {
-      passed: errors.length === 0,
+      staticPassed: true,
+      visualStatus: passed ? 'verified' : 'failed',
+      passed,
       errors,
-      renderedSamples: sampleTimes.length,
+      warnings,
+      renderedSamples: sampleChecks.length,
       animatedBetweenSamples: animated,
+      blankSamples,
+      edgeClipWarnings,
+      sampleChecks,
     };
   } catch (err) {
     if (err instanceof DOMException && err.name === 'AbortError') throw err;
     return {
+      staticPassed: true,
+      visualStatus: 'failed',
       passed: false,
       errors: [err instanceof Error ? err.message : String(err)],
+      warnings: staticCheck.warnings,
       renderedSamples: 0,
       animatedBetweenSamples: false,
+      blankSamples: 0,
+      edgeClipWarnings: 0,
+      sampleChecks: [],
     };
   } finally {
     renderer?.dispose();

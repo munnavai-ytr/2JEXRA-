@@ -3,8 +3,18 @@ import {
   GeneratedVideoCodeDocumentSchema,
   GeneratedVideoScenePlan,
 } from '@/lib/codeVideoSchema';
+import {
+  CodeCraftDiagnostic,
+  getQualityStrategy,
+  inspectGeneratedCodeCraft,
+  QualityStrategyConfig,
+  resolveQualityMode,
+} from '@/lib/codeVideo/qualityStrategy';
+import {
+  SandboxVerificationSummary,
+  verifyCodeInSandbox,
+} from '@/lib/codeVideo/sandboxRuntime';
 import { validateGeneratedVideoCode } from '@/lib/codeVideo/validator';
-import { verifyCodeInSandbox } from '@/lib/codeVideo/sandboxRuntime';
 import { loadUploadedImageBlob } from '@/lib/cryptoVault';
 import { analyzeEngineInput, InputAnalysis } from '@/lib/engine/analysis';
 import {
@@ -49,7 +59,17 @@ const VIDEO_PLAN_SCHEMA: Record<string, unknown> = {
       type: 'ARRAY',
       items: {
         type: 'OBJECT',
-        required: ['id', 'title', 'startSec', 'endSec', 'visualConcept'],
+        required: [
+          'id',
+          'title',
+          'startSec',
+          'endSec',
+          'visualConcept',
+          'purpose',
+          'primarySubject',
+          'motionDirection',
+          'transitionDirection',
+        ],
         properties: {
           id: { type: 'STRING' },
           title: { type: 'STRING' },
@@ -57,6 +77,17 @@ const VIDEO_PLAN_SCHEMA: Record<string, unknown> = {
           endSec: { type: 'NUMBER' },
           visualConcept: { type: 'STRING' },
           narration: { type: 'STRING' },
+          purpose: { type: 'STRING' },
+          scriptSegment: { type: 'STRING' },
+          primarySubject: { type: 'STRING' },
+          supportingElements: {
+            type: 'ARRAY',
+            items: { type: 'STRING' },
+          },
+          compositionDirection: { type: 'STRING' },
+          motionDirection: { type: 'STRING' },
+          transitionDirection: { type: 'STRING' },
+          onScreenText: { type: 'STRING' },
         },
       },
     },
@@ -67,6 +98,21 @@ function sanitizeHex(val: string | undefined, fallback: string): string {
   if (!val) return fallback;
   const clean = val.trim();
   return /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/.test(clean) ? clean : fallback;
+}
+
+function cleanOptionalText(val: unknown, maxLen = 280): string | undefined {
+  if (typeof val !== 'string') return undefined;
+  const trimmed = val.trim();
+  return trimmed.length > 0 ? trimmed.slice(0, maxLen) : undefined;
+}
+
+function normalizeSupportingElements(val: unknown): string[] | undefined {
+  if (!Array.isArray(val)) return undefined;
+  const items = val
+    .map((v) => (typeof v === 'string' ? v.trim().slice(0, 120) : ''))
+    .filter(Boolean)
+    .slice(0, 6);
+  return items.length > 0 ? items : undefined;
 }
 
 function normalizePlannedScenes(
@@ -85,6 +131,10 @@ function normalizePlannedScenes(
         startSec: 0,
         endSec: targetSeconds,
         visualConcept: 'Bold animated title card with geometric motion background',
+        purpose: 'hook',
+        primarySubject: 'Layered geometric centerpiece framing the title',
+        motionDirection: 'Ease-out entrance zoom, subtle ambient drift, smooth end fade',
+        transitionDirection: 'Cross-dissolve fade out',
       },
     ];
   }
@@ -97,6 +147,14 @@ function normalizePlannedScenes(
   });
   const totalWeight = weights.reduce((a, b) => a + b, 0) || valid.length * 4;
 
+  const fallbackPurposes = ['hook', 'setup', 'evidence', 'insight', 'cta'];
+  const fallbackTransitions = [
+    'Directional slide-wipe with opacity blend',
+    'Circular iris/clip reveal',
+    'Zoom scale bridge into next focal point',
+    'Diagonal curtain wipe',
+  ];
+
   let cursor = 0;
   return valid.map((s, idx) => {
     const share = (weights[idx] / totalWeight) * targetSeconds;
@@ -106,15 +164,38 @@ function normalizePlannedScenes(
       ? Number(targetSeconds.toFixed(2))
       : Number(Math.min(targetSeconds, cursor + share).toFixed(2));
     cursor = endSec;
+    const cleanTitle = s.title!.trim().slice(0, 80);
+    const defaultPurpose =
+      idx === 0
+        ? 'hook'
+        : isLast
+          ? 'conclusion'
+          : fallbackPurposes[idx % fallbackPurposes.length];
+
     return {
-      id: (s.id && s.id.trim()) || `scene_${idx + 1}`,
-      title: s.title!.trim().slice(0, 80),
+      id: cleanOptionalText(s.id, 40) || `scene_${idx + 1}`,
+      title: cleanTitle,
       startSec,
       endSec: Math.max(startSec + 0.5, endSec),
       visualConcept:
-        (s.visualConcept && s.visualConcept.trim()) ||
-        `Animated Canvas 2D composition for ${s.title!.trim()}`,
-      narration: s.narration?.trim() || undefined,
+        cleanOptionalText(s.visualConcept, 320) ||
+        `Animated Canvas 2D composition illustrating ${cleanTitle}`,
+      narration: cleanOptionalText(s.narration, 400),
+      purpose: cleanOptionalText(s.purpose, 100) || defaultPurpose,
+      scriptSegment: cleanOptionalText(s.scriptSegment, 320),
+      primarySubject:
+        cleanOptionalText(s.primarySubject, 180) ||
+        cleanOptionalText(s.visualConcept, 140) ||
+        cleanTitle,
+      supportingElements: normalizeSupportingElements(s.supportingElements),
+      compositionDirection: cleanOptionalText(s.compositionDirection, 220),
+      motionDirection:
+        cleanOptionalText(s.motionDirection, 220) ||
+        'Staggered ease-out entrance, continuous focal motion, clean exit blend',
+      transitionDirection:
+        cleanOptionalText(s.transitionDirection, 140) ||
+        fallbackTransitions[idx % fallbackTransitions.length],
+      onScreenText: cleanOptionalText(s.onScreenText, 140),
     };
   });
 }
@@ -197,13 +278,326 @@ CRITICAL SECURITY & DETERMINISM RULES:
 6. Return ONLY executable JavaScript code (no markdown explanation outside code). Make sure \`function renderFrame(ctx, state, h)\` is defined at top level.`;
 }
 
+function buildPlanPrompt(params: {
+  input: GenerateVideoInput;
+  analysis: InputAnalysis;
+  strategy: QualityStrategyConfig;
+  recommendedScenes: number;
+  width: number;
+  height: number;
+  assetDescription?: string;
+}): string {
+  const { input, analysis, strategy, recommendedScenes, width, height, assetDescription } =
+    params;
+
+  const langRule =
+    analysis.language === 'bn'
+      ? 'Bengali — keep ALL titles, narration, scriptSegment, and onScreenText in natural Bengali script!'
+      : `keep ALL titles, narration, scriptSegment, and onScreenText in ${analysis.language}`;
+
+  const directionRequirements = strategy.plan.requireDeepDirection
+    ? `BEST MODE DIRECTIVE — HIGH-CRAFT SCENE DIRECTION:
+1. Extract a sharp opening hook, logical rising narrative beats, concrete metrics/facts, and an impactful conclusion directly grounded in the script/idea.
+2. Assign EVERY scene distinct direction fields:
+   - \`purpose\`: narrative role (hook, setup, evidence, comparison, process, climax, conclusion).
+   - \`scriptSegment\`: exact phrase/facts from the user's brief covered here (do NOT lose numbers, names, or key claims).
+   - \`primarySubject\`: bespoke central Canvas 2D visual metaphor/illustration/chart/diagram (e.g. "animated orbital telemetry ring", "3-column animated bar chart scaling upward", "split before-vs-after timeline").
+   - \`supportingElements\`: 2–4 secondary graphic accents (floating chips, grid markers, callout lines, particles).
+   - \`compositionDirection\`: spatial hierarchy (foreground focal placement, midground visual container, background ambient depth, safe margins for ${input.aspect}).
+   - \`motionDirection\`: distinct entrance animation (slide/scale/clip-wipe), continuous mid-scene motion (rotation, wave pulse, count-up, parallax drift), and smooth exit beat.
+   - \`transitionDirection\`: visual bridge into the next scene — DO NOT repeat the exact same transition two scenes in a row.
+   - \`onScreenText\`: concise, readable display copy (max ~8–12 words so frames stay bold and uncluttered).
+3. Never plan flat static text-only cards or consecutive scenes with identical layouts.`
+    : `FAST MODE DIRECTIVE — FOCUSED STRUCTURED SCENE PLAN:
+1. Preserve the user's exact topic, numbers, key facts, and language without fluff.
+2. Give each scene a clear \`purpose\`, distinct \`primarySubject\` (real animated graphic/chart/diagram/icon, NEVER a static text slide), \`motionDirection\` (smooth entrance + ongoing subtle motion), \`transitionDirection\`, and punchy concise \`onScreenText\`.
+3. Vary visual compositions across adjacent scenes so the video looks dynamic from start to finish.`;
+
+  return `You are a Principal Motion Designer & Creative Video Director at JEXRA Studio.
+Plan a bespoke animated 2D motion-graphics video in JavaScript Canvas 2D from the user's brief (${strategy.label} Mode).
+
+USER BRIEF:
+Title hint: "${input.title || ''}"
+Mode: ${input.mode}
+Detected Language: ${analysis.language} (${langRule})
+Target Aspect Ratio: ${input.aspect} (${width}x${height})
+Target Duration: ${analysis.targetSeconds} seconds
+Recommended Scenes: ${recommendedScenes} scenes
+Content:
+"""
+${analysis.sourceText.slice(0, 8000)}
+"""
+${assetDescription ? `\nUPLOADED IMAGE ASSET:\n${assetDescription}\n` : ''}
+
+AVAILABLE VISUAL LOOKS (pick the best non-generic fit for this topic):
+${formatLooksForPrompt()}
+
+${directionRequirements}
+
+TIMELINE RULES:
+- Scene timings [startSec, endSec] must tile cleanly from 0 to ${analysis.targetSeconds} without gaps.
+- Keep title concise and compelling in ${analysis.language}.`;
+}
+
+function serializeSceneForCodegen(
+  s: GeneratedVideoScenePlan,
+  index: number,
+  deepDirection: boolean
+): string {
+  const lines = [
+    `${index + 1}. [${s.startSec}s -> ${s.endSec}s] id="${s.id}" | "${s.title}" (${s.purpose || 'beat'})`,
+    `   Visual Concept: ${s.visualConcept}`,
+    `   Primary Subject: ${s.primarySubject || s.visualConcept}`,
+  ];
+  if (s.onScreenText) lines.push(`   On-Screen Copy: "${s.onScreenText}"`);
+  if (s.scriptSegment) lines.push(`   Script Segment: ${s.scriptSegment}`);
+  else if (s.narration) lines.push(`   Key Copy/Narration: ${s.narration}`);
+  if (deepDirection) {
+    if (s.supportingElements?.length) {
+      lines.push(`   Supporting Elements: ${s.supportingElements.join('; ')}`);
+    }
+    if (s.compositionDirection) lines.push(`   Composition: ${s.compositionDirection}`);
+  }
+  if (s.motionDirection) lines.push(`   Motion: ${s.motionDirection}`);
+  if (s.transitionDirection) lines.push(`   Transition Out: ${s.transitionDirection}`);
+  return lines.join('\n');
+}
+
+function buildCodeGenerationPrompt(params: {
+  title: string;
+  language: string;
+  aspect: string;
+  width: number;
+  height: number;
+  totalDuration: number;
+  visualStyle: string;
+  palette: string[];
+  fontFamily: string;
+  assetDescription?: string;
+  scenes: GeneratedVideoScenePlan[];
+  strategy: QualityStrategyConfig;
+}): string {
+  const {
+    title,
+    language,
+    aspect,
+    width,
+    height,
+    totalDuration,
+    visualStyle,
+    palette,
+    fontFamily,
+    assetDescription,
+    scenes,
+    strategy,
+  } = params;
+
+  const craftGuidance = strategy.codegen.requireLayeredDepth
+    ? `BEST MODE VISUAL & MOTION CRAFT STANDARDS (REQUIRED):
+- Multi-layer depth in every scene: (1) animated gradient/ambient parallax background -> (2) subtle geometric framing/grid or atmospheric depth (respect !state.lowEndMode) -> (3) bespoke animated primary visual subject (custom charts, gauges, node networks, timelines, icons drawn with Canvas 2D primitives) -> (4) high-contrast kinetic typography (\`h.drawKineticWords\` / staggered reveals) -> (5) foreground accent badges or pulse highlights.
+- Use diverse easing curves (\`h.ease.outCubic\`, \`h.ease.outExpo\`, \`h.ease.spring\`, \`h.ease.inOutQuad\`) for distinct weight between background drifts, structural wipes, and snappy foreground entrances.
+- Implement varied, non-repeating scene transitions (cross-fade, directional slide-wipe, clip-mask iris/curtain, zoom bridge) across the 0.35s scene transitions so consecutive cuts never feel repetitive.
+- Ensure every planned scene renders clearly during its exact [startSec, endSec] interval with zero blank gaps, zero overflowing text, and continuous subtle mid-scene motion (rotation, wave oscillation, counter roll-up, parallax).`
+    : `FAST MODE CRAFT STANDARDS (CLEAN & RESPONSIVE):
+- Implement clean modular helpers (\`drawBg\`, and one focused \`drawScene1\`, \`drawScene2\`, ... per planned scene) with clear \`h.segment(state.t, start, end)\` partitioning.
+- Pair every scene's concise headline/copy with purposeful animated Canvas 2D shapes, charts, bars, meters, or diagrams — NEVER plain text alone.
+- Use smooth \`h.ease.outCubic\` / \`h.ease.outQuad\` entrances, subtle continuous motion, clean exit fades, and >= 6% safe padding on all edges.`;
+
+  return `Write the complete, production-grade executable JavaScript Canvas 2D video renderer for this project (${strategy.label} Mode).
+
+PROJECT SPEC:
+Title: "${title}"
+Language: ${language}
+Aspect Ratio: ${aspect} (base design dimensions ${width}x${height})
+Total Duration: ${totalDuration}s
+Visual Style: ${visualStyle}
+Palette (also available in state.palette):
+  bg0=${palette[0]}, bg1=${palette[4]}, bg2=${palette[5]}, surface=${palette[6]}, accent=${palette[1]}, accent2=${palette[2]}, text=${palette[3]}, muted=${palette[7]}
+Font Family: ${fontFamily}
+${assetDescription ? `Approved Asset: ${assetDescription}` : 'Approved Assets: none'}
+
+SCENE TIMELINE TO IMPLEMENT:
+${scenes
+  .map((s, i) => serializeSceneForCodegen(s, i, strategy.plan.requireDeepDirection))
+  .join('\n\n')}
+
+${buildRenderingContractSpec()}
+
+${craftGuidance}
+
+- Add a subtle, tasteful top or bottom timeline progress bar keeping >= 6% safe margins.
+- Keep particle counts low and gate expensive \`ctx.shadowBlur\` behind \`if (!state.lowEndMode)\`.
+- Output ONLY pure executable JavaScript code (no prose outside code).`;
+}
+
+interface CandidateEvaluation {
+  validated: ReturnType<typeof validateGeneratedVideoCode>;
+  craft: CodeCraftDiagnostic;
+  sandbox: SandboxVerificationSummary;
+  criticalStructuralErrors: string[];
+  repairableFailure: boolean;
+}
+
+async function evaluateCandidate(
+  doc: GeneratedVideoCodeDocument,
+  options: { signal?: AbortSignal; sampleAllScenes: boolean }
+): Promise<CandidateEvaluation> {
+  const validated = validateGeneratedVideoCode(doc.code);
+  const normalizedDoc: GeneratedVideoCodeDocument = {
+    ...doc,
+    code: validated.code || doc.code,
+  };
+  const craft = inspectGeneratedCodeCraft(normalizedDoc);
+
+  const criticalStructuralErrors: string[] = [];
+  if (
+    normalizedDoc.meta.uploadedImageId &&
+    !normalizedDoc.code.includes('drawAssetCover') &&
+    !normalizedDoc.code.includes('drawAssetContain')
+  ) {
+    criticalStructuralErrors.push(
+      `Uploaded image asset "${normalizedDoc.meta.uploadedImageId}" is not rendered via h.drawAssetCover or h.drawAssetContain.`
+    );
+  }
+
+  const sandbox: SandboxVerificationSummary = validated.valid
+    ? await verifyCodeInSandbox(normalizedDoc, {
+        signal: options.signal,
+        sampleAllScenes: options.sampleAllScenes,
+      })
+    : {
+        staticPassed: false,
+        visualStatus: 'failed',
+        passed: false,
+        errors: validated.errors,
+        warnings: validated.warnings,
+        renderedSamples: 0,
+        animatedBetweenSamples: false,
+        blankSamples: 0,
+        edgeClipWarnings: 0,
+        sampleChecks: [],
+      };
+
+  const repairableFailure =
+    !validated.valid ||
+    sandbox.visualStatus === 'failed' ||
+    criticalStructuralErrors.length > 0;
+
+  return {
+    validated,
+    craft,
+    sandbox,
+    criticalStructuralErrors,
+    repairableFailure,
+  };
+}
+
+function buildTargetedRepairPrompt(params: {
+  evalResult: CandidateEvaluation;
+  brokenCode: string;
+  doc: GeneratedVideoCodeDocument;
+  assetDescription?: string;
+}): string {
+  const { evalResult, brokenCode, doc, assetDescription } = params;
+  const allErrors = Array.from(
+    new Set([
+      ...evalResult.validated.errors,
+      ...evalResult.sandbox.errors,
+      ...evalResult.criticalStructuralErrors,
+    ])
+  ).filter(Boolean);
+
+  const failingCheckpoints = evalResult.sandbox.sampleChecks
+    .filter((s) => !s.nonBlank || !s.dimensionsMatch)
+    .map((s) => `${s.label} (t=${s.timeSec}s, blank=${!s.nonBlank}, dimMatch=${s.dimensionsMatch})`);
+
+  const relevantWeaknesses = evalResult.craft.weaknesses.slice(0, 4);
+
+  return `Repair ONLY the defective areas of this JavaScript Canvas 2D video code while preserving working scenes, timing, language (${doc.meta.language}), and script fidelity.
+
+FAILURES DETECTED:
+${allErrors.map((e) => `- ${e}`).join('\n')}
+${failingCheckpoints.length ? `\nFAILING SAMPLE TIMESTAMPS:\n${failingCheckpoints.map((f) => `- ${f}`).join('\n')}` : ''}
+${relevantWeaknesses.length ? `\nSTRUCTURAL DIAGNOSTICS:\n${relevantWeaknesses.map((w) => `- ${w}`).join('\n')}` : ''}
+
+SCENE TIMELINE TARGET (0..${doc.meta.totalDuration}s, ${doc.meta.aspect}):
+${doc.plan.scenes
+  .map((s, i) => `${i + 1}. [${s.startSec}s -> ${s.endSec}s] ${s.id}: "${s.title}" — ${s.primarySubject || s.visualConcept}`)
+  .join('\n')}
+${assetDescription ? `\nREQUIRED ASSET: ${assetDescription}` : ''}
+
+CODE TO REPAIR:
+\`\`\`javascript
+${brokenCode.slice(0, 24000)}
+\`\`\`
+
+${buildRenderingContractSpec()}
+
+TARGETED FIX INSTRUCTIONS:
+- Keep working scenes and exact [startSec, endSec] boundaries intact.
+- Fix every reported syntax, security, dimension, runtime, or blank/static frame failure.
+- Ensure every scene draws vibrant, non-blank motion graphics sized via \`state.scale\` / \`state.minDim\`.
+- Output ONLY the complete repaired JavaScript code.`;
+}
+
+function buildDiagnosticRefinementPrompt(params: {
+  doc: GeneratedVideoCodeDocument;
+  craft: CodeCraftDiagnostic;
+  sandbox: SandboxVerificationSummary;
+  analysis: InputAnalysis;
+}): string {
+  const { doc, craft, sandbox, analysis } = params;
+  const findings = Array.from(
+    new Set([
+      ...craft.weaknesses,
+      ...sandbox.warnings.filter(
+        (w) => !w.includes('No browser DOM') && !w.includes('skipped because no browser DOM')
+      ),
+    ])
+  );
+
+  const focusedDiagnostics =
+    findings.length > 0
+      ? findings.map((f) => `- ${f}`).join('\n')
+      : `- Baseline passes static checks (craft score ${craft.score}/100). Elevate visual depth layering, easing contrast, custom animated graphics, and transition variety across scenes.`;
+
+  return `Perform a targeted Best-Mode visual & motion refinement on this verified JavaScript Canvas 2D video renderer.
+Preserve ALL working functionality, script fidelity (${analysis.language}), aspect ratio responsiveness (${doc.meta.aspect}), and scene timings (0..${doc.meta.totalDuration}s).
+
+DIAGNOSTICS TO ADDRESS (IMPROVE ONLY THESE AREAS):
+${focusedDiagnostics}
+
+SCENE DIRECTION REFERENCE:
+${doc.plan.scenes
+  .map(
+    (s, i) =>
+      `${i + 1}. [${s.startSec}s-${s.endSec}s] ${s.id}: "${s.title}" | subject=${s.primarySubject || s.visualConcept} | motion=${s.motionDirection || 'smooth animation'} | exit=${s.transitionDirection || 'clean blend'}`
+  )
+  .join('\n')}
+
+CURRENT WORKING CODE:
+\`\`\`javascript
+${doc.code.slice(0, 24000)}
+\`\`\`
+
+REFINEMENT RULES:
+1. Keep exact \`function renderFrame(ctx, state, h)\` signature and all scene timestamps [startSec, endSec].
+2. Enhance weak scenes or transitions: add layered depth (background -> midground graphic -> foreground subject & typography), varied easing curves (\`h.ease.outCubic\`, \`outExpo\`, \`spring\`), clip/wipe transitions, and responsive \`state.scale\` / \`state.minDim\` sizing with >= 6% safe padding.
+3. Preserve all deterministic security rules and \`state.lowEndMode\` shadowBlur/particle guards.
+4. Output ONLY the complete refined executable JavaScript code.`;
+}
+
 export async function runCodeToVideoEngine(
   input: GenerateVideoInput
 ): Promise<{ generatedCode: GeneratedVideoCodeDocument; plan: VideoPlan; modelUsed: string }> {
   const provider = resolveProvider(input.provider, input.transport);
   const storeSettings = useAppStore.getState().settings;
-  const qualityMode =
-    storeSettings.quality === 'best' || storeSettings.reviewWithAi ? 'best' : 'fast';
+  const qualityMode = resolveQualityMode(
+    input.quality,
+    storeSettings.quality,
+    storeSettings.reviewWithAi
+  );
+  const strategy = getQualityStrategy(qualityMode);
 
   const report = new ReportAccumulator();
   report.qualityMode = qualityMode;
@@ -211,14 +605,19 @@ export async function runCodeToVideoEngine(
   report.setRequestedModel(resolvedInitialModel);
 
   const tAnalysis0 = performance.now();
-  input.onProgress?.({ stage: 'plan', message: 'Understanding your creative brief...', percent: 4 });
+  input.onProgress?.({
+    stage: 'plan',
+    message: `Understanding your creative brief (${strategy.label} mode)...`,
+    percent: 4,
+  });
 
   const analysis: InputAnalysis = analyzeEngineInput(input);
   report.recordStageTime('analysis', performance.now() - tAnalysis0);
 
+  const baseDeadline = GlobalDeadline.forTargetSeconds(analysis.targetSeconds);
   const deadline = input.deadlineOverrideMs
     ? new GlobalDeadline(input.deadlineOverrideMs)
-    : GlobalDeadline.forTargetSeconds(analysis.targetSeconds);
+    : new GlobalDeadline(Math.round(baseDeadline.budgetMs * strategy.deadlineMultiplier));
   report.deadlineMs = deadline.budgetMs;
 
   const { width, height } = getDimensionsForAspect(input.aspect, input.resolution);
@@ -229,47 +628,36 @@ export async function runCodeToVideoEngine(
 
   try {
     // -----------------------------------------------------------------------
-    // STAGE 1: Visual Story & Scene Engineering Plan
+    // STAGE 1: Strategy-Driven Scene Engineering & Visual Direction Plan
     // -----------------------------------------------------------------------
+    const recommendedScenes = strategy.plan.computeRecommendedSceneCount(analysis);
     input.onProgress?.({
       stage: 'plan',
-      message: 'Planning scenes, pacing & visual design...',
+      message:
+        qualityMode === 'best'
+          ? 'Directing scenes, visual hierarchy & motion choreography...'
+          : 'Planning key scenes & visual flow...',
       percent: 12,
       modelUsed,
     });
 
     const tPlan0 = performance.now();
-    const planPrompt = `You are a Principal Motion Designer & Creative Video Director at JEXRA Studio.
-Plan a bespoke animated 2D motion-graphics video in JavaScript Canvas 2D from the user's brief.
-
-USER BRIEF:
-Title hint: "${input.title || ''}"
-Mode: ${input.mode}
-Detected Language: ${analysis.language} (${analysis.language === 'bn' ? 'Bengali — keep ALL on-screen text in natural Bengali script!' : `keep ALL on-screen text in ${analysis.language}`})
-Target Aspect Ratio: ${input.aspect} (${width}x${height})
-Target Duration: ${analysis.targetSeconds} seconds
-Recommended Scenes: ${Math.min(10, Math.max(3, Math.round(analysis.targetSeconds / 5)))} scenes
-Content:
-"""
-${analysis.sourceText.slice(0, 8000)}
-"""
-${assetInfo.description ? `\nUPLOADED IMAGE ASSET:\n${assetInfo.description}\n` : ''}
-
-AVAILABLE VISUAL LOOKS (pick the best non-generic fit for this topic):
-${formatLooksForPrompt()}
-
-Requirements:
-1. Cover EVERY concrete fact, step, number, or emotional beat from the user's content cleanly across scenes.
-2. Scene timings [startSec, endSec] must tile cleanly from 0 to ${analysis.targetSeconds}.
-3. Each scene's visualConcept must describe specific bespoke Canvas 2D motion graphics (animated charts, timelines, diagrams, geometric shapes, floating badges, kinetic text, icons, particle fields) — NOT static plain text slides.
-4. Keep title concise and compelling in ${analysis.language}.`;
+    const planPrompt = buildPlanPrompt({
+      input,
+      analysis,
+      strategy,
+      recommendedScenes,
+      width,
+      height,
+      assetDescription: assetInfo.description,
+    });
 
     const planRes = await callGeminiJsonWithRecovery<PlannedCodeVideoSpec>({
       label: 'code_plan',
       prompt: planPrompt,
       model: input.model,
-      maxOutputTokens: 2048,
-      temperature: 0.4,
+      maxOutputTokens: strategy.plan.maxOutputTokens,
+      temperature: strategy.plan.temperature,
       responseSchema: VIDEO_PLAN_SCHEMA,
       parts: imageParts,
       signal: input.signal,
@@ -325,43 +713,28 @@ Requirements:
     // -----------------------------------------------------------------------
     input.onProgress?.({
       stage: 'scenes',
-      message: `Writing executable rendering code (${normalizedScenes.length} scenes)...`,
-      percent: 34,
+      message: `Writing executable rendering code (${normalizedScenes.length} scenes · ${strategy.label})...`,
+      percent: 32,
       totalScenes: normalizedScenes.length,
       modelUsed,
       estimatedRemainingSec: report.estimateRemainingSec(1),
     });
 
     const tCode0 = performance.now();
-    const codePrompt = `Write the complete, production-grade executable JavaScript Canvas 2D video renderer for this project.
-
-PROJECT SPEC:
-Title: "${planRes.data.title}"
-Language: ${analysis.language}
-Aspect Ratio: ${input.aspect} (base design dimensions ${width}x${height})
-Total Duration: ${totalDuration}s
-Visual Style: ${planRes.data.visualStyle}
-Palette (also available in state.palette):
-  bg0=${palette[0]}, bg1=${palette[4]}, bg2=${palette[5]}, surface=${palette[6]}, accent=${palette[1]}, accent2=${palette[2]}, text=${palette[3]}, muted=${palette[7]}
-Font Family: ${fontFamily}
-${assetInfo.description ? `Approved Asset: ${assetInfo.description}` : 'Approved Assets: none'}
-
-SCENE TIMELINE TO IMPLEMENT:
-${normalizedScenes
-  .map(
-    (s, i) =>
-      `${i + 1}. [${s.startSec}s -> ${s.endSec}s] "${s.title}"\n   Visual: ${s.visualConcept}${s.narration ? `\n   Key Copy/Narration: ${s.narration}` : ''}`
-  )
-  .join('\n')}
-
-${buildRenderingContractSpec()}
-
-IMPLEMENTATION TIPS FOR HIGH-CRAFT OUTPUT:
-- Write clean modular helper functions above \`function renderFrame(ctx, state, h)\` (e.g., \`drawAmbientBg\`, \`drawProgressBar\`, and one focused \`drawScene1\`, \`drawScene2\`, ... per planned scene).
-- Use cross-fades / slide-wipes during the 0.35s overlap or final 0.35s of each scene so scene transitions feel fluid and cinematic.
-- Include animated data visuals (growing bar charts, circular gauges, connected timeline nodes, oscillating waveforms, floating cards/badges, geometric grids, subtle drifting particles when !state.lowEndMode).
-- Add a clean top/bottom subtle progress bar or scene indicator strip if tasteful, keeping >= 6% safe padding.
-- Output ONLY pure executable JavaScript code (no markdown backticks needed, or single \`\`\`javascript block cleanly).`;
+    const codePrompt = buildCodeGenerationPrompt({
+      title: planRes.data.title,
+      language: analysis.language,
+      aspect: input.aspect,
+      width,
+      height,
+      totalDuration,
+      visualStyle: planRes.data.visualStyle,
+      palette,
+      fontFamily,
+      assetDescription: assetInfo.description,
+      scenes: normalizedScenes,
+      strategy,
+    });
 
     const codeCall = await executeStreamTextCall({
       label: 'code_gen',
@@ -369,8 +742,8 @@ IMPLEMENTATION TIPS FOR HIGH-CRAFT OUTPUT:
       systemInstruction:
         'You are an expert Creative Technologist & Canvas 2D Motion Graphics Engineer. Output ONLY clean, deterministic, dependency-free JavaScript implementing renderFrame(ctx, state, h).',
       model: input.model,
-      maxOutputTokens: 16384,
-      temperature: 0.35,
+      maxOutputTokens: strategy.codegen.maxOutputTokens,
+      temperature: strategy.codegen.temperature,
       responseMimeType: 'text/plain',
       parts: imageParts,
       signal: input.signal,
@@ -378,10 +751,10 @@ IMPLEMENTATION TIPS FOR HIGH-CRAFT OUTPUT:
       report,
       provider,
       onChunk: (partial) => {
-        const approxPct = Math.min(76, 36 + Math.round(Math.min(1, partial.length / 8000) * 40));
+        const approxPct = Math.min(76, 34 + Math.round(Math.min(1, partial.length / 8500) * 42));
         input.onProgress?.({
           stage: 'scenes',
-          message: 'Writing executable rendering code...',
+          message: `Writing executable rendering code (${strategy.label})...`,
           percent: approxPct,
           totalScenes: normalizedScenes.length,
           modelUsed,
@@ -406,6 +779,7 @@ IMPLEMENTATION TIPS FOR HIGH-CRAFT OUTPUT:
         palette,
         fontFamily,
         look: look.id,
+        qualityMode,
         ...(input.uploadedImageId ? { uploadedImageId: input.uploadedImageId } : {}),
       },
       plan: {
@@ -416,64 +790,58 @@ IMPLEMENTATION TIPS FOR HIGH-CRAFT OUTPUT:
     };
 
     // -----------------------------------------------------------------------
-    // STAGE 3: Validate, Sandbox Smoke-Test & Repair if needed
+    // STAGE 3: Separate Static/Structural Audit + Visual Sandbox Verification + Targeted Repair
     // -----------------------------------------------------------------------
     input.onProgress?.({
       stage: 'scenes',
-      message: 'Validating & testing code in isolated sandbox...',
-      percent: 82,
+      message: 'Validating & verifying code in isolated sandbox...',
+      percent: 80,
       totalScenes: normalizedScenes.length,
       modelUsed,
     });
 
     const tVal0 = performance.now();
-    let validated = validateGeneratedVideoCode(currentCode);
     let candidateDoc: GeneratedVideoCodeDocument = {
       ...baseDocWithoutCode,
-      code: validated.code || currentCode,
+      code: validateGeneratedVideoCode(currentCode).code || currentCode,
     };
-    let sandboxRes = validated.valid
-      ? await verifyCodeInSandbox(candidateDoc, { signal: input.signal })
-      : {
-          passed: false,
-          errors: validated.errors,
-          renderedSamples: 0,
-          animatedBetweenSamples: false,
-        };
+    let evalResult = await evaluateCandidate(candidateDoc, {
+      signal: input.signal,
+      sampleAllScenes: strategy.verification.sampleAllSceneMidpoints,
+    });
+    if (evalResult.validated.valid) {
+      candidateDoc = { ...baseDocWithoutCode, code: evalResult.validated.code };
+    }
 
-    // Up to 2 targeted AI repair passes if static or sandbox runtime check failed
-    for (let repairAttempt = 1; repairAttempt <= 2 && !sandboxRes.passed; repairAttempt++) {
+    for (
+      let repairAttempt = 1;
+      repairAttempt <= strategy.verification.maxRepairAttempts && evalResult.repairableFailure;
+      repairAttempt++
+    ) {
       if (deadline.isExpired(4000) || input.signal?.aborted) break;
 
       input.onProgress?.({
         stage: 'scenes',
         message: `Repairing rendering code (pass ${repairAttempt})...`,
-        percent: 84 + repairAttempt * 3,
+        percent: 82 + repairAttempt * 3,
         totalScenes: normalizedScenes.length,
         modelUsed,
       });
 
-      const repairPrompt = `Fix the JavaScript Canvas 2D video code below so it passes strict sandbox validation and animates smoothly.
-
-ERRORS FOUND:
-${sandboxRes.errors.map((e) => `- ${e}`).join('\n')}
-
-BROKEN CODE:
-\`\`\`javascript
-${(validated.code || currentCode).slice(0, 24000)}
-\`\`\`
-
-${buildRenderingContractSpec()}
-
-Fix all reported errors, ensure there are NO forbidden globals/APIs, ensure frames draw rich non-blank visuals that animate over time \`state.t\`, and output ONLY the complete fixed JavaScript code.`;
+      const repairPrompt = buildTargetedRepairPrompt({
+        evalResult,
+        brokenCode: evalResult.validated.code || currentCode,
+        doc: candidateDoc,
+        assetDescription: assetInfo.description,
+      });
 
       const repairCall = await executeStreamTextCall({
         label: `code_repair_${repairAttempt}`,
         prompt: repairPrompt,
         systemInstruction:
-          'You fix JavaScript Canvas 2D video rendering code strictly according to the sandbox contract. Output ONLY executable JavaScript.',
+          'You repair JavaScript Canvas 2D video rendering code strictly according to the sandbox contract. Output ONLY executable JavaScript.',
         model: input.model,
-        maxOutputTokens: 16384,
+        maxOutputTokens: strategy.codegen.maxOutputTokens,
         temperature: 0.2,
         responseMimeType: 'text/plain',
         signal: input.signal,
@@ -483,26 +851,29 @@ Fix all reported errors, ensure there are NO forbidden globals/APIs, ensure fram
       });
       report.recordCall(repairCall.res, `code_repair_${repairAttempt}`, repairCall.startAbsMs);
       report.qualityFixes += 1;
+
       currentCode = repairCall.res.text;
-      validated = validateGeneratedVideoCode(currentCode);
       candidateDoc = {
         ...baseDocWithoutCode,
-        code: validated.code || currentCode,
+        code: validateGeneratedVideoCode(currentCode).code || currentCode,
       };
-      sandboxRes = validated.valid
-        ? await verifyCodeInSandbox(candidateDoc, { signal: input.signal })
-        : {
-            passed: false,
-            errors: validated.errors,
-            renderedSamples: 0,
-            animatedBetweenSamples: false,
-          };
+      evalResult = await evaluateCandidate(candidateDoc, {
+        signal: input.signal,
+        sampleAllScenes: strategy.verification.sampleAllSceneMidpoints,
+      });
+      if (evalResult.validated.valid) {
+        candidateDoc = { ...baseDocWithoutCode, code: evalResult.validated.code };
+      }
     }
 
     report.recordStageTime('validate', performance.now() - tVal0);
 
-    if (!validated.valid || !sandboxRes.passed) {
-      const errorList = [...validated.errors, ...sandboxRes.errors].filter(Boolean);
+    if (evalResult.repairableFailure) {
+      const errorList = [
+        ...evalResult.validated.errors,
+        ...evalResult.sandbox.errors,
+        ...evalResult.criticalStructuralErrors,
+      ].filter(Boolean);
       const uniqueErrors = Array.from(new Set(errorList));
       throw new LlmBadResponseError(
         `Generated video code failed sandbox verification: ${uniqueErrors.join(' ')}`,
@@ -510,63 +881,98 @@ Fix all reported errors, ensure there are NO forbidden globals/APIs, ensure fram
       );
     }
 
-    // Best-quality optional polish pass (only keeps result if it passes validation & sandbox)
-    if (qualityMode === 'best' && !deadline.isExpired(15000) && !input.signal?.aborted) {
-      input.onProgress?.({
-        stage: 'scenes',
-        message: 'Polishing motion choreography & visual detail...',
-        percent: 92,
-        totalScenes: normalizedScenes.length,
-        modelUsed,
-      });
+    if (evalResult.sandbox.visualStatus === 'skipped_non_browser') {
+      report.reviewSkippedReason =
+        evalResult.sandbox.skipReason || 'Visual sandbox verification skipped in non-browser environment.';
+      report.addWarning(report.reviewSkippedReason);
+    }
+    for (const w of evalResult.sandbox.warnings) {
+      report.addWarning(w);
+    }
 
-      try {
-        const polishPrompt = `Polish this already-working JavaScript Canvas 2D video renderer to elevate motion fluidity, visual depth, typography contrast, and scene transitions without breaking anything.
-
-CURRENT WORKING CODE:
-\`\`\`javascript
-${candidateDoc.code.slice(0, 24000)}
-\`\`\`
-
-Requirements:
-- Keep exact same scenes, timing (0..${totalDuration}s), language (${analysis.language}), and aspect ratio handling.
-- Enhance secondary motion (subtle parallax, easing curves, crisp accent highlights, smooth exit transitions).
-- Keep all security/determinism rules intact.
-- Output ONLY the complete polished JavaScript code.`;
-
-        const polishCall = await executeStreamTextCall({
-          label: 'code_polish',
-          prompt: polishPrompt,
-          systemInstruction:
-            'You refine Canvas 2D motion graphics JavaScript code. Output ONLY valid executable JavaScript.',
-          model: input.model,
-          maxOutputTokens: 16384,
-          temperature: 0.25,
-          responseMimeType: 'text/plain',
-          signal: input.signal,
-          deadline,
-          report,
-          provider,
+    // -----------------------------------------------------------------------
+    // STAGE 4: Best-Mode Diagnostic-Driven Verified Refinement
+    // -----------------------------------------------------------------------
+    if (strategy.refinement.enabled) {
+      if (input.signal?.aborted) {
+        throw new DOMException('Aborted', 'AbortError');
+      }
+      if (deadline.isExpired(strategy.refinement.minRemainingBudgetMs)) {
+        if (!report.reviewSkippedReason) {
+          report.reviewSkippedReason = 'deadline_insufficient';
+        }
+        report.addWarning(
+          'Best mode refinement skipped due to tight remaining budget; kept verified initial rendering code.'
+        );
+      } else {
+        input.onProgress?.({
+          stage: 'scenes',
+          message: 'Refining visual craft, motion depth & transitions...',
+          percent: 91,
+          totalScenes: normalizedScenes.length,
+          modelUsed,
         });
-        report.recordCall(polishCall.res, 'code_polish', polishCall.startAbsMs);
 
-        const polishedValidated = validateGeneratedVideoCode(polishCall.res.text);
-        if (polishedValidated.valid) {
-          const polishedDoc: GeneratedVideoCodeDocument = {
+        const tRefine0 = performance.now();
+        try {
+          const refinePrompt = buildDiagnosticRefinementPrompt({
+            doc: candidateDoc,
+            craft: evalResult.craft,
+            sandbox: evalResult.sandbox,
+            analysis,
+          });
+
+          const refineCall = await executeStreamTextCall({
+            label: 'code_refine',
+            prompt: refinePrompt,
+            systemInstruction:
+              'You refine verified Canvas 2D motion graphics JavaScript code based on concrete quality diagnostics. Output ONLY valid executable JavaScript.',
+            model: input.model,
+            maxOutputTokens: strategy.refinement.maxOutputTokens,
+            temperature: strategy.refinement.temperature,
+            responseMimeType: 'text/plain',
+            signal: input.signal,
+            deadline,
+            report,
+            provider,
+          });
+          report.recordCall(refineCall.res, 'code_refine', refineCall.startAbsMs);
+
+          const refinedRawDoc: GeneratedVideoCodeDocument = {
             ...baseDocWithoutCode,
-            code: polishedValidated.code,
+            code: validateGeneratedVideoCode(refineCall.res.text).code || refineCall.res.text,
           };
-          const polishedVerify = await verifyCodeInSandbox(polishedDoc, { signal: input.signal });
-          if (polishedVerify.passed) {
-            candidateDoc = polishedDoc;
+          const refinedEval = await evaluateCandidate(refinedRawDoc, {
+            signal: input.signal,
+            sampleAllScenes: strategy.verification.sampleAllSceneMidpoints,
+          });
+
+          const improvedOrEqualCraft =
+            refinedEval.craft.score >= evalResult.craft.score ||
+            refinedEval.sandbox.warnings.length < evalResult.sandbox.warnings.length;
+
+          if (!refinedEval.repairableFailure && improvedOrEqualCraft) {
+            candidateDoc = {
+              ...baseDocWithoutCode,
+              code: refinedEval.validated.code,
+            };
+            evalResult = refinedEval;
             report.qualityFixes += 1;
+          } else {
+            report.addWarning(
+              refinedEval.repairableFailure
+                ? 'Best mode refined code failed verification; preserved verified initial version.'
+                : 'Best mode refined code regressed structural craft score; preserved verified initial version.'
+            );
           }
+        } catch (refineErr) {
+          if (refineErr instanceof DOMException && refineErr.name === 'AbortError') {
+            throw refineErr;
+          }
+          report.addWarning('Best mode refinement skipped cleanly; using verified initial code.');
+        } finally {
+          report.recordStageTime('refine', performance.now() - tRefine0);
         }
-      } catch (polishErr) {
-        if (polishErr instanceof DOMException && polishErr.name === 'AbortError') {
-          throw polishErr;
-        }
-        report.addWarning('Optional best-quality polish skipped; using verified initial code.');
       }
     }
 
@@ -657,14 +1063,27 @@ Rules:
     ...params.generatedCode,
     code: validated.code || call.res.text,
   };
-  let verified = validated.valid
-    ? await verifyCodeInSandbox(nextDoc, { signal: params.signal })
-    : { passed: false, errors: validated.errors, renderedSamples: 0, animatedBetweenSamples: false };
+  let verified: SandboxVerificationSummary = validated.valid
+    ? await verifyCodeInSandbox(nextDoc, { signal: params.signal, sampleAllScenes: true })
+    : {
+        staticPassed: false,
+        visualStatus: 'failed',
+        passed: false,
+        errors: validated.errors,
+        warnings: validated.warnings,
+        renderedSamples: 0,
+        animatedBetweenSamples: false,
+        blankSamples: 0,
+        edgeClipWarnings: 0,
+        sampleChecks: [],
+      };
 
-  if (!verified.passed && !deadline.isExpired(4000)) {
+  const editFailed = !validated.valid || verified.visualStatus === 'failed';
+  if (editFailed && !deadline.isExpired(4000)) {
+    const combinedErrs = Array.from(new Set([...validated.errors, ...verified.errors]));
     const repairCall = await executeStreamTextCall({
       label: 'code_ai_edit_repair',
-      prompt: `Fix these errors in the edited JavaScript Canvas 2D video code:\n${verified.errors.join('\n')}\n\nCODE:\n\`\`\`javascript\n${(validated.code || call.res.text).slice(0, 24000)}\n\`\`\`\n\nOutput ONLY fixed executable JavaScript.`,
+      prompt: `Fix these errors in the edited JavaScript Canvas 2D video code:\n${combinedErrs.join('\n')}\n\nCODE:\n\`\`\`javascript\n${(validated.code || call.res.text).slice(0, 24000)}\n\`\`\`\n\nOutput ONLY fixed executable JavaScript.`,
       model: params.model,
       maxOutputTokens: 16384,
       temperature: 0.2,
@@ -680,11 +1099,22 @@ Rules:
       code: validated.code || repairCall.res.text,
     };
     verified = validated.valid
-      ? await verifyCodeInSandbox(nextDoc, { signal: params.signal })
-      : { passed: false, errors: validated.errors, renderedSamples: 0, animatedBetweenSamples: false };
+      ? await verifyCodeInSandbox(nextDoc, { signal: params.signal, sampleAllScenes: true })
+      : {
+          staticPassed: false,
+          visualStatus: 'failed',
+          passed: false,
+          errors: validated.errors,
+          warnings: validated.warnings,
+          renderedSamples: 0,
+          animatedBetweenSamples: false,
+          blankSamples: 0,
+          edgeClipWarnings: 0,
+          sampleChecks: [],
+        };
   }
 
-  if (!validated.valid || !verified.passed) {
+  if (!validated.valid || verified.visualStatus === 'failed') {
     const errs = Array.from(new Set([...validated.errors, ...verified.errors]));
     throw new LlmBadResponseError(`AI edit failed verification: ${errs.join(' ')}`);
   }

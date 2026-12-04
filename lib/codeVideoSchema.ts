@@ -9,6 +9,15 @@ export const GeneratedVideoScenePlanSchema = z.object({
   endSec: z.number().positive(),
   visualConcept: z.string().min(1),
   narration: z.string().optional(),
+  // Optional structured direction fields (backward-compatible with existing projects)
+  purpose: z.string().optional(),
+  scriptSegment: z.string().optional(),
+  primarySubject: z.string().optional(),
+  supportingElements: z.array(z.string()).optional(),
+  compositionDirection: z.string().optional(),
+  motionDirection: z.string().optional(),
+  transitionDirection: z.string().optional(),
+  onScreenText: z.string().optional(),
 });
 
 export const GeneratedVideoPlanSchema = z.object({
@@ -29,6 +38,7 @@ export const GeneratedVideoCodeMetaSchema = z.object({
   fontFamily: z.string().min(1).default('Inter'),
   look: z.string().optional(),
   uploadedImageId: z.string().optional(),
+  qualityMode: z.enum(['fast', 'best']).optional(),
 });
 
 export const GeneratedVideoCodeDocumentSchema = z.object({
