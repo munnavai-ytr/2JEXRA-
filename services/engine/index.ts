@@ -34,12 +34,13 @@ import {
   DurationPreset,
   ProjectMode,
   QualityMode,
-  SkillRecord,
-  SkillSnapshot,
+  SkillBrief,
+  SkillMetaRecord,
+  SkillSectionRecord,
   ToastItem,
   VideoResolution,
 } from '@/lib/types';
-import { polishTextWithSkill } from '@/services/skills/polishService';
+import { runSkillDirector } from '@/services/skills/skillDirector';
 import { useAppStore } from '@/store/useAppStore';
 import { generateBlueprint, regenerateSingleShotBlueprint, sanitizeBlueprintShot } from './blueprint';
 import { resolveBlueprintArt } from './illustrator';
@@ -66,12 +67,21 @@ export interface VideoPlan {
 }
 
 export interface SkillGenerationUsage {
-  skillSnapshot: SkillSnapshot;
+  skillId: string;
+  skillName: string;
+  skillContentHash: string;
+  skillBrief: SkillBrief | null;
   originalIdeaOrScript: string;
   polishedIdeaOrScript: string;
-  polishApplied: boolean;
-  polishModelUsed?: string;
+  applied: boolean;
+  modelUsed?: string;
   fallbackReason?: string;
+}
+
+export interface GenerateVideoSkillInput {
+  meta: SkillMetaRecord;
+  sections?: SkillSectionRecord[];
+  loadSections?: (skillId: string, sectionIds?: readonly string[]) => Promise<SkillSectionRecord[]>;
 }
 
 export interface GenerateVideoInput {
@@ -89,7 +99,7 @@ export interface GenerateVideoInput {
   resolution: VideoResolution;
   quality?: QualityMode;
   model?: string;
-  skill?: Pick<SkillRecord, 'id' | 'name' | 'polishingPrompt' | 'category' | 'targetPlatform'> | null;
+  skill?: GenerateVideoSkillInput | null;
   signal?: AbortSignal;
   onProgress?: (progress: GenerationProgress) => void;
   onToast?: (toast: Omit<ToastItem, 'id'>) => void;
@@ -134,18 +144,26 @@ function applyPolishedTextToInput(
   };
 }
 
-export async function polishInputBeforeGeneration(
+export async function runSkillDirectorBeforeGeneration(
   input: GenerateVideoInput,
   provider: LlmProvider,
-  report?: ReportAccumulator
+  report?: ReportAccumulator,
+  opts?: {
+    inputTokenLimit?: number;
+    lowEndMode?: boolean;
+  }
 ): Promise<{
   workingInput: GenerateVideoInput;
   skillUsage: SkillGenerationUsage | null;
+  skillBrief: SkillBrief | null;
+  skillName: string | null;
 }> {
-  if (!input.skill || !input.skill.polishingPrompt?.trim()) {
+  if (!input.skill?.meta) {
     return {
       workingInput: { ...input, skill: undefined },
       skillUsage: null,
+      skillBrief: null,
+      skillName: null,
     };
   }
 
@@ -154,71 +172,87 @@ export async function polishInputBeforeGeneration(
     return {
       workingInput: { ...input, skill: undefined },
       skillUsage: null,
+      skillBrief: null,
+      skillName: null,
     };
   }
 
-  const snapshot: SkillSnapshot = {
-    id: input.skill.id,
-    name: input.skill.name,
-    category: input.skill.category,
-    targetPlatform: input.skill.targetPlatform,
-    polishingPrompt: input.skill.polishingPrompt,
-  };
+  const meta = input.skill.meta;
+  const tDir0 = typeof performance !== 'undefined' ? performance.now() : 0;
 
-  input.onProgress?.({
-    stage: 'plan',
-    message: `Polishing with ${input.skill.name}...`,
-    percent: 2,
-  });
-
-  const tPolish0 = typeof performance !== 'undefined' ? performance.now() : 0;
-  const polishRes = await polishTextWithSkill({
+  const dirRes = await runSkillDirector({
     rawText,
-    skill: input.skill,
+    skillMeta: meta,
+    sections: input.skill.sections,
+    loadSections: input.skill.loadSections,
     title: input.title,
     mode: input.mode,
     model: input.model,
+    inputTokenLimit: opts?.inputTokenLimit,
+    lowEndMode: opts?.lowEndMode,
     signal: input.signal,
     provider,
     transport: input.transport,
     report,
-    timeoutMs: 20_000,
+    onProgress: (message) => {
+      input.onProgress?.({
+        stage: 'plan',
+        message,
+        percent: 2,
+      });
+    },
   });
 
   if (report) {
     report.recordStageTime(
-      'skill_polish',
-      (typeof performance !== 'undefined' ? performance.now() : 0) - tPolish0
+      'skill_director',
+      (typeof performance !== 'undefined' ? performance.now() : 0) - tDir0
     );
   }
 
-  if (!polishRes.ok) {
-    report?.addWarning(`Skill "${input.skill.name}" skipped: ${polishRes.reason}`);
+  if (!dirRes.ok) {
+    report?.addWarning(`Skill "${meta.name}" skipped: ${dirRes.reason}`);
     input.onToast?.({
       type: 'warning',
-      title: `Skill "${input.skill.name}" skipped`,
-      message: polishRes.reason || 'Using your original idea or script instead.',
+      title: `Skill "${meta.name}" skipped`,
+      message: dirRes.reason || 'Using your original idea or script instead.',
     });
     return {
       workingInput: { ...input, skill: undefined },
+      skillBrief: null,
+      skillName: null,
       skillUsage: {
-        skillSnapshot: snapshot,
+        skillId: meta.id,
+        skillName: meta.name,
+        skillContentHash: meta.contentHash,
+        skillBrief: null,
         originalIdeaOrScript: rawText,
         polishedIdeaOrScript: '',
-        polishApplied: false,
-        fallbackReason: polishRes.reason,
+        applied: false,
+        fallbackReason: dirRes.reason,
       },
     };
   }
 
+  if (dirRes.brief.fit === 'low') {
+    report?.addWarning(
+      `Skill "${meta.name}" had low fit for this request; focused on keeping the story clear.`
+    );
+  }
+
   return {
-    workingInput: applyPolishedTextToInput(input, polishRes.polishedText),
+    workingInput: applyPolishedTextToInput(input, dirRes.brief.polishedText),
+    skillBrief: dirRes.brief,
+    skillName: meta.name,
     skillUsage: {
-      skillSnapshot: snapshot,
+      skillId: meta.id,
+      skillName: meta.name,
+      skillContentHash: meta.contentHash,
+      skillBrief: dirRes.brief,
       originalIdeaOrScript: rawText,
-      polishedIdeaOrScript: polishRes.polishedText,
-      polishApplied: true,
-      polishModelUsed: polishRes.modelUsed,
+      polishedIdeaOrScript: dirRes.brief.polishedText,
+      applied: true,
+      modelUsed: dirRes.modelUsed,
     },
   };
 }
@@ -338,7 +372,8 @@ export async function runStudioEngine(
   skillUsage: SkillGenerationUsage | null;
 }> {
   const provider = resolveProvider(input.provider, input.transport);
-  const storeSettings = useAppStore.getState().settings;
+  const storeState = useAppStore.getState();
+  const storeSettings = storeState.settings;
   const qualityMode =
     input.quality ??
     (storeSettings.quality === 'best' || storeSettings.reviewWithAi ? 'best' : 'fast');
@@ -348,11 +383,12 @@ export async function runStudioEngine(
   const resolvedInitialModel = await provider.resolveModel(input.model);
   report.setRequestedModel(resolvedInitialModel);
 
-  const { workingInput, skillUsage } = await polishInputBeforeGeneration(
-    input,
-    provider,
-    report
-  );
+  const matchedModelMeta = storeState.models.find((m) => m.id === resolvedInitialModel);
+  const { workingInput, skillUsage, skillBrief, skillName } =
+    await runSkillDirectorBeforeGeneration(input, provider, report, {
+      inputTokenLimit: matchedModelMeta?.inputTokenLimit,
+      lowEndMode: storeSettings.lowEndMode,
+    });
 
   const tAnalysis0 = performance.now();
   input.onProgress?.({ stage: 'plan', message: 'Analysing your brief...', percent: 3 });
@@ -375,6 +411,8 @@ export async function runStudioEngine(
     const bpRes = await generateBlueprint({
       title: workingInput.title,
       analysis,
+      skillBrief,
+      skillName,
       model: input.model,
       signal: input.signal,
       report,

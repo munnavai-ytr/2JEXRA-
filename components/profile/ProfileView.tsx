@@ -24,7 +24,13 @@ import {
   Wand2,
   X,
 } from 'lucide-react';
-import { AspectRatio, ProjectRecord, ProjectStatus, SkillSnapshot } from '@/lib/types';
+import {
+  AspectRatio,
+  LegacySkillSnapshot,
+  ProjectRecord,
+  ProjectStatus,
+  SkillBrief,
+} from '@/lib/types';
 import {
   GeneratedVideoCodeDocument,
   GeneratedVideoCodeDocumentSchema,
@@ -81,18 +87,28 @@ function extractSceneDoc(project: ProjectRecord): SceneDocument | null {
 }
 
 function extractSkillDetails(project: ProjectRecord): {
-  skillSnapshot: SkillSnapshot | null;
+  skillName?: string;
+  skillBrief: SkillBrief | null;
+  legacySnapshot: LegacySkillSnapshot | null;
   originalIdeaOrScript?: string;
   polishedIdeaOrScript?: string;
 } {
   const sceneObj = parseProjectSceneObj(project);
   if (!sceneObj) {
-    return { skillSnapshot: null };
+    return { skillBrief: null, legacySnapshot: null };
   }
-  const skillSnapshot =
+  const legacySnapshot =
     sceneObj.skillSnapshot && typeof sceneObj.skillSnapshot === 'object'
-      ? (sceneObj.skillSnapshot as SkillSnapshot)
+      ? (sceneObj.skillSnapshot as LegacySkillSnapshot)
       : null;
+  const skillBrief =
+    sceneObj.skillBrief && typeof sceneObj.skillBrief === 'object'
+      ? (sceneObj.skillBrief as SkillBrief)
+      : null;
+  const skillName =
+    typeof sceneObj.skillName === 'string' && sceneObj.skillName.trim()
+      ? sceneObj.skillName
+      : legacySnapshot?.name;
   const originalIdeaOrScript =
     typeof sceneObj.originalIdeaOrScript === 'string'
       ? sceneObj.originalIdeaOrScript
@@ -101,7 +117,13 @@ function extractSkillDetails(project: ProjectRecord): {
     typeof sceneObj.polishedIdeaOrScript === 'string'
       ? sceneObj.polishedIdeaOrScript
       : undefined;
-  return { skillSnapshot, originalIdeaOrScript, polishedIdeaOrScript };
+  return {
+    skillName,
+    skillBrief,
+    legacySnapshot,
+    originalIdeaOrScript,
+    polishedIdeaOrScript,
+  };
 }
 
 function formatShortDate(iso: string): string {
@@ -169,7 +191,9 @@ export function ProfileView() {
   } | null>(null);
   const [skillDetailsTarget, setSkillDetailsTarget] = useState<{
     project: ProjectRecord;
-    skillSnapshot: SkillSnapshot | null;
+    skillName?: string;
+    skillBrief: SkillBrief | null;
+    legacySnapshot: LegacySkillSnapshot | null;
     originalIdeaOrScript?: string;
     polishedIdeaOrScript?: string;
   } | null>(null);
@@ -901,8 +925,10 @@ export function ProfileView() {
               const thumbUrl = thumbnails[project.id];
               const savedExportId = exportCounts[project.id];
               const skillMeta = extractSkillDetails(project);
+              const badgeSkillName = skillMeta.skillName || skillMeta.legacySnapshot?.name;
               const hasSkillDetails = Boolean(
-                skillMeta.skillSnapshot ||
+                skillMeta.skillBrief ||
+                  skillMeta.legacySnapshot ||
                   skillMeta.originalIdeaOrScript ||
                   skillMeta.polishedIdeaOrScript
               );
@@ -1014,10 +1040,10 @@ export function ProfileView() {
                               </span>
                             )}
 
-                            {skillMeta.skillSnapshot && (
+                            {badgeSkillName && (
                               <span className="px-2 py-0.5 rounded-md bg-[#F5C451]/10 border border-[#F5C451]/25 text-[#F5C451] font-medium inline-flex items-center gap-1 max-w-[160px] truncate">
                                 <Wand2 className="w-3 h-3 shrink-0" />
-                                <span className="truncate">{skillMeta.skillSnapshot.name}</span>
+                                <span className="truncate">{badgeSkillName}</span>
                               </span>
                             )}
 
@@ -1079,7 +1105,7 @@ export function ProfileView() {
                               className="w-full min-h-[44px] px-3 rounded-xl text-left text-xs font-medium text-zinc-800 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.06] flex items-center gap-2.5"
                             >
                               <Wand2 className="w-4 h-4 text-[#F5C451]" />
-                              <span>View polish details</span>
+                              <span>View Skill details</span>
                             </button>
                           )}
 
@@ -1221,7 +1247,9 @@ export function ProfileView() {
       {skillDetailsTarget && (
         <ProjectSkillDetailsModal
           open={Boolean(skillDetailsTarget)}
-          skillSnapshot={skillDetailsTarget.skillSnapshot}
+          skillName={skillDetailsTarget.skillName}
+          skillBrief={skillDetailsTarget.skillBrief}
+          legacySnapshot={skillDetailsTarget.legacySnapshot}
           originalText={skillDetailsTarget.originalIdeaOrScript}
           polishedText={skillDetailsTarget.polishedIdeaOrScript}
           onClose={() => setSkillDetailsTarget(null)}
@@ -1231,6 +1259,9 @@ export function ProfileView() {
             prefillFromProject(target);
             useAppStore.getState().setDraft({
               selectedSkillId: null,
+              skillName: null,
+              skillContentHash: null,
+              skillBrief: null,
               skillSnapshot: null,
             });
             router.push('/new?generateRaw=1');

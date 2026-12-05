@@ -7,13 +7,14 @@ import {
   EngineGenerationReport,
   ExportErrorInfo,
   GeminiModel,
+  LegacySkillSnapshot,
   NewProjectDraft,
   Profile,
   ProjectRecord,
   RecentAccount,
   SaveErrorInfo,
-  SkillRecord,
-  SkillSnapshot,
+  SkillBrief,
+  SkillMetaRecord,
   ToastItem,
   VideoTemplate,
 } from '@/lib/types';
@@ -76,11 +77,9 @@ interface AppState {
   recentAccounts: RecentAccount[];
   guestMode: boolean;
 
-  // Private Skills (local-first + optional Supabase sync)
-  skills: SkillRecord[];
+  // Device-only uploaded Skills
+  skills: SkillMetaRecord[];
   skillsLoaded: boolean;
-  skillsSyncStatus: 'local' | 'synced' | 'failed';
-  skillsSyncError: string | null;
 
   // BYOK & Models
   hasApiKey: boolean;
@@ -106,9 +105,9 @@ interface AppState {
   hydrateFromDevice: () => Promise<void>;
   setAuthSession: (user: User | null, profile: Profile | null) => void;
   setGuestMode: (enabled: boolean) => void;
-  setSkills: (skills: SkillRecord[]) => void;
-  upsertSkillInStore: (skill: SkillRecord) => void;
-  setSkillsSyncState: (status: 'local' | 'synced' | 'failed', error?: string | null) => void;
+  setSkills: (skills: SkillMetaRecord[]) => void;
+  upsertSkillInStore: (skill: SkillMetaRecord) => void;
+  removeSkillFromStore: (skillId: string) => void;
   setProfile: (profile: Profile | null) => void;
   setHasApiKey: (exists: boolean, updatedAt?: string | null) => void;
   setModels: (models: GeminiModel[]) => Promise<void>;
@@ -157,8 +156,6 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   skills: [],
   skillsLoaded: false,
-  skillsSyncStatus: 'local',
-  skillsSyncError: null,
 
   hasApiKey: false,
   apiKeyUpdatedAt: null,
@@ -267,8 +264,11 @@ export const useAppStore = create<AppState>((set, get) => ({
     });
   },
 
-  setSkillsSyncState: (skillsSyncStatus, error = null) =>
-    set({ skillsSyncStatus, skillsSyncError: error }),
+  removeSkillFromStore: (skillId) => {
+    set((state) => ({
+      skills: state.skills.filter((item) => item.id !== skillId),
+    }));
+  },
 
   setAuthSession: (user, profile) => {
     if (user && typeof window !== 'undefined') {
@@ -414,8 +414,18 @@ export const useAppStore = create<AppState>((set, get) => ({
 
     const rawSkillSnapshot =
       sceneObj.skillSnapshot && typeof sceneObj.skillSnapshot === 'object'
-        ? (sceneObj.skillSnapshot as SkillSnapshot)
+        ? (sceneObj.skillSnapshot as LegacySkillSnapshot)
         : null;
+
+    const rawSkillBrief =
+      sceneObj.skillBrief && typeof sceneObj.skillBrief === 'object'
+        ? (sceneObj.skillBrief as SkillBrief)
+        : null;
+
+    const resolvedSkillName =
+      typeof sceneObj.skillName === 'string'
+        ? sceneObj.skillName
+        : rawSkillSnapshot?.name ?? null;
 
     set({
       draft: {
@@ -444,6 +454,10 @@ export const useAppStore = create<AppState>((set, get) => ({
           typeof sceneObj.uploadedImagePreview === 'string' ? sceneObj.uploadedImagePreview : '',
         selectedSkillId:
           typeof sceneObj.skillId === 'string' ? sceneObj.skillId : rawSkillSnapshot?.id ?? null,
+        skillName: resolvedSkillName,
+        skillContentHash:
+          typeof sceneObj.skillContentHash === 'string' ? sceneObj.skillContentHash : null,
+        skillBrief: rawSkillBrief,
         skillSnapshot: rawSkillSnapshot,
         originalIdeaOrScript:
           typeof sceneObj.originalIdeaOrScript === 'string'

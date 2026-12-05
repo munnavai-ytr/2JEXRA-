@@ -27,9 +27,11 @@ import {
 } from '@/lib/engine/looks';
 import { LlmBadResponseError, LlmContentPart } from '@/lib/llm/provider';
 import { getDimensionsForAspect } from '@/lib/sceneSchema';
+import type { SkillBrief } from '@/lib/types';
+import { formatSkillBriefForPlanner } from '@/services/skills/skillDirector';
 import { useAppStore } from '@/store/useAppStore';
 import {
-  polishInputBeforeGeneration,
+  runSkillDirectorBeforeGeneration,
   type GenerateVideoInput,
   type SkillGenerationUsage,
   type VideoPlan,
@@ -291,9 +293,20 @@ function buildPlanPrompt(params: {
   width: number;
   height: number;
   assetDescription?: string;
+  skillBrief?: SkillBrief | null;
+  skillName?: string | null;
 }): string {
-  const { input, analysis, strategy, recommendedScenes, width, height, assetDescription } =
-    params;
+  const {
+    input,
+    analysis,
+    strategy,
+    recommendedScenes,
+    width,
+    height,
+    assetDescription,
+    skillBrief,
+    skillName,
+  } = params;
 
   const langRule =
     analysis.language === 'bn'
@@ -318,6 +331,8 @@ function buildPlanPrompt(params: {
 2. Give each scene a clear \`purpose\`, distinct \`primarySubject\` (real animated graphic/chart/diagram/icon, NEVER a static text slide), \`motionDirection\` (smooth entrance + ongoing subtle motion), \`transitionDirection\`, and punchy concise \`onScreenText\`.
 3. Vary visual compositions across adjacent scenes so the video looks dynamic from start to finish.`;
 
+  const skillBriefBlock = formatSkillBriefForPlanner(skillBrief, skillName);
+
   return `You are a Principal Motion Designer & Creative Video Director at JEXRA Studio.
 Plan a bespoke animated 2D motion-graphics video in JavaScript Canvas 2D from the user's brief (${strategy.label} Mode).
 
@@ -332,7 +347,7 @@ Content:
 """
 ${analysis.sourceText.slice(0, 8000)}
 """
-${assetDescription ? `\nUPLOADED IMAGE ASSET:\n${assetDescription}\n` : ''}
+${assetDescription ? `\nUPLOADED IMAGE ASSET:\n${assetDescription}\n` : ''}${skillBriefBlock}
 
 AVAILABLE VISUAL LOOKS (pick the best non-generic fit for this topic):
 ${formatLooksForPrompt()}
@@ -381,6 +396,8 @@ function buildCodeGenerationPrompt(params: {
   assetDescription?: string;
   scenes: GeneratedVideoScenePlan[];
   strategy: QualityStrategyConfig;
+  skillBrief?: SkillBrief | null;
+  skillName?: string | null;
 }): string {
   const {
     title,
@@ -395,6 +412,8 @@ function buildCodeGenerationPrompt(params: {
     assetDescription,
     scenes,
     strategy,
+    skillBrief,
+    skillName,
   } = params;
 
   const craftGuidance = strategy.codegen.requireLayeredDepth
@@ -408,6 +427,8 @@ function buildCodeGenerationPrompt(params: {
 - Pair every scene's concise headline/copy with purposeful animated Canvas 2D shapes, charts, bars, meters, or diagrams — NEVER plain text alone.
 - Use smooth \`h.ease.outCubic\` / \`h.ease.outQuad\` entrances, subtle continuous motion, clean exit fades, and >= 6% safe padding on all edges.`;
 
+  const skillBriefBlock = formatSkillBriefForPlanner(skillBrief, skillName);
+
   return `Write the complete, production-grade executable JavaScript Canvas 2D video renderer for this project (${strategy.label} Mode).
 
 PROJECT SPEC:
@@ -419,7 +440,7 @@ Visual Style: ${visualStyle}
 Palette (also available in state.palette):
   bg0=${palette[0]}, bg1=${palette[4]}, bg2=${palette[5]}, surface=${palette[6]}, accent=${palette[1]}, accent2=${palette[2]}, text=${palette[3]}, muted=${palette[7]}
 Font Family: ${fontFamily}
-${assetDescription ? `Approved Asset: ${assetDescription}` : 'Approved Assets: none'}
+${assetDescription ? `Approved Asset: ${assetDescription}` : 'Approved Assets: none'}${skillBriefBlock}
 
 SCENE TIMELINE TO IMPLEMENT:
 ${scenes
@@ -601,7 +622,8 @@ export async function runCodeToVideoEngine(
   skillUsage: SkillGenerationUsage | null;
 }> {
   const provider = resolveProvider(input.provider, input.transport);
-  const storeSettings = useAppStore.getState().settings;
+  const storeState = useAppStore.getState();
+  const storeSettings = storeState.settings;
   const qualityMode = resolveQualityMode(
     input.quality,
     storeSettings.quality,
@@ -614,11 +636,12 @@ export async function runCodeToVideoEngine(
   const resolvedInitialModel = await provider.resolveModel(input.model);
   report.setRequestedModel(resolvedInitialModel);
 
-  const { workingInput, skillUsage } = await polishInputBeforeGeneration(
-    input,
-    provider,
-    report
-  );
+  const matchedModelMeta = storeState.models.find((m) => m.id === resolvedInitialModel);
+  const { workingInput, skillUsage, skillBrief, skillName } =
+    await runSkillDirectorBeforeGeneration(input, provider, report, {
+      inputTokenLimit: matchedModelMeta?.inputTokenLimit,
+      lowEndMode: storeSettings.lowEndMode,
+    });
 
   const tAnalysis0 = performance.now();
   input.onProgress?.({
@@ -666,6 +689,8 @@ export async function runCodeToVideoEngine(
       width,
       height,
       assetDescription: assetInfo.description,
+      skillBrief,
+      skillName,
     });
 
     const planRes = await callGeminiJsonWithRecovery<PlannedCodeVideoSpec>({
@@ -687,7 +712,7 @@ export async function runCodeToVideoEngine(
         }
         return {
           title: (obj.title && obj.title.trim()) || workingInput.title?.trim() || 'JEXRA Video',
-          look: obj.look || 'midnight',
+          look: obj.look || skillBrief?.direction.lookHint || 'midnight',
           accent: obj.accent,
           summary: (obj.summary && obj.summary.trim()) || 'Animated motion-graphics video',
           visualStyle: (obj.visualStyle && obj.visualStyle.trim()) || 'Modern kinetic motion graphics',
@@ -699,7 +724,10 @@ export async function runCodeToVideoEngine(
     report.recordStageTime('plan', performance.now() - tPlan0);
     modelUsed = planRes.modelUsed;
 
-    const chosenLookId = pickNonRepeatingLook(planRes.data.look, analysis.sourceText);
+    const chosenLookId = pickNonRepeatingLook(
+      planRes.data.look || skillBrief?.direction.lookHint || undefined,
+      analysis.sourceText
+    );
     const look = resolveLook(chosenLookId, planRes.data.accent);
     const fontFamily = fontForLanguageAndLook(analysis.language, look);
     const palette = [
@@ -750,6 +778,8 @@ export async function runCodeToVideoEngine(
       assetDescription: assetInfo.description,
       scenes: normalizedScenes,
       strategy,
+      skillBrief,
+      skillName,
     });
 
     const codeCall = await executeStreamTextCall({

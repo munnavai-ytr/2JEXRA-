@@ -30,13 +30,14 @@ import {
 import {
   AspectRatio,
   ExportedVideoRecord,
+  LegacySkillSnapshot,
   ProjectSceneData,
-  SkillRecord,
-  SkillSnapshot,
+  SkillBrief,
+  SkillMetaRecord,
 } from '@/lib/types';
 import {
+  formatSkillBytes,
   getActiveSkills,
-  getPlatformSuggestion,
 } from '@/lib/skills';
 import {
   getDimensionsForAspect,
@@ -178,10 +179,6 @@ export function NewProjectView() {
         : null,
     [activeSkills, draft.selectedSkillId]
   );
-  const platformSuggestion = useMemo(
-    () => (selectedSkill ? getPlatformSuggestion(selectedSkill.targetPlatform) : null),
-    [selectedSkill]
-  );
 
   useEffect(() => {
     if (genProgress.stage === 'idle' && (draft.generatedCode || draft.generatedScene)) {
@@ -268,7 +265,10 @@ export function NewProjectView() {
         modelUsed: string | null;
         status: 'draft' | 'ready';
         skillId: string | null;
-        skillSnapshot: SkillSnapshot | null;
+        skillName: string | null;
+        skillContentHash: string | null;
+        skillBrief: SkillBrief | null;
+        skillSnapshot: LegacySkillSnapshot | null;
         originalIdeaOrScript: string;
         polishedIdeaOrScript: string;
       }>
@@ -305,6 +305,18 @@ export function NewProjectView() {
         overrides?.skillId !== undefined
           ? overrides.skillId
           : latestDraft.selectedSkillId ?? null;
+      const resolvedSkillName =
+        overrides?.skillName !== undefined
+          ? overrides.skillName
+          : latestDraft.skillName ?? null;
+      const resolvedSkillContentHash =
+        overrides?.skillContentHash !== undefined
+          ? overrides.skillContentHash
+          : latestDraft.skillContentHash ?? null;
+      const resolvedSkillBrief =
+        overrides?.skillBrief !== undefined
+          ? overrides.skillBrief
+          : latestDraft.skillBrief ?? null;
       const resolvedSkillSnapshot =
         overrides?.skillSnapshot !== undefined
           ? overrides.skillSnapshot
@@ -337,6 +349,9 @@ export function NewProjectView() {
         generatedModelUsed:
           overrides?.modelUsed ?? latestDraft.generatedModelUsed ?? (activeModel || undefined),
         skillId: resolvedSkillId || undefined,
+        skillName: resolvedSkillName || undefined,
+        skillContentHash: resolvedSkillContentHash || undefined,
+        skillBrief: resolvedSkillBrief || undefined,
         skillSnapshot: resolvedSkillSnapshot || undefined,
         originalIdeaOrScript: resolvedOriginal || undefined,
         polishedIdeaOrScript: resolvedPolished || undefined,
@@ -590,23 +605,19 @@ export function NewProjectView() {
   };
 
   const handleSelectSkill = useCallback(
-    (skill: SkillRecord | null) => {
+    (skill: SkillMetaRecord | null) => {
       if (!skill) {
         setDraft({
           selectedSkillId: null,
-          skillSnapshot: null,
+          skillName: null,
+          skillContentHash: null,
         });
         return;
       }
       setDraft({
         selectedSkillId: skill.id,
-        skillSnapshot: {
-          id: skill.id,
-          name: skill.name,
-          category: skill.category,
-          targetPlatform: skill.targetPlatform,
-          polishingPrompt: skill.polishingPrompt,
-        },
+        skillName: skill.name,
+        skillContentHash: skill.contentHash,
       });
     },
     [setDraft]
@@ -643,6 +654,9 @@ export function NewProjectView() {
       if (ignoreSkill) {
         setDraft({
           selectedSkillId: null,
+          skillName: null,
+          skillContentHash: null,
+          skillBrief: null,
           skillSnapshot: null,
           originalIdeaOrScript: undefined,
           polishedIdeaOrScript: undefined,
@@ -652,17 +666,7 @@ export function NewProjectView() {
       const activeSkillForRun = ignoreSkill
         ? null
         : latestDraft.selectedSkillId
-          ? latestSkills.find((s) => s.id === latestDraft.selectedSkillId) ??
-            (latestDraft.skillSnapshot
-              ? {
-                  id: latestDraft.skillSnapshot.id,
-                  name: latestDraft.skillSnapshot.name,
-                  category: latestDraft.skillSnapshot.category || 'General',
-                  targetPlatform:
-                    latestDraft.skillSnapshot.targetPlatform || 'YouTube Shorts',
-                  polishingPrompt: latestDraft.skillSnapshot.polishingPrompt,
-                }
-              : null)
+          ? latestSkills.find((s) => s.id === latestDraft.selectedSkillId) ?? null
           : null;
 
       setGenerating(true);
@@ -675,7 +679,7 @@ export function NewProjectView() {
       setGenProgress({
         stage: 'plan',
         message: activeSkillForRun
-          ? `Polishing with ${activeSkillForRun.name}...`
+          ? `Reading "${activeSkillForRun.name}"...`
           : 'Saving draft & analysing your creative brief...',
         percent: 5,
         modelUsed: modelToUse,
@@ -689,6 +693,9 @@ export function NewProjectView() {
             ...(ignoreSkill
               ? {
                   skillId: null,
+                  skillName: null,
+                  skillContentHash: null,
+                  skillBrief: null,
                   skillSnapshot: null,
                   originalIdeaOrScript: '',
                   polishedIdeaOrScript: '',
@@ -730,7 +737,7 @@ export function NewProjectView() {
           resolution: latestSettings.defaultResolution,
           quality: selectedQuality,
           model: modelToUse || undefined,
-          skill: activeSkillForRun,
+          skill: activeSkillForRun ? { meta: activeSkillForRun } : null,
           signal: controller.signal,
           onProgress: (p) => setGenProgress(p),
           onToast: addToast,
@@ -745,16 +752,22 @@ export function NewProjectView() {
           ...(ignoreSkill
             ? {
                 selectedSkillId: null,
+                skillName: null,
+                skillContentHash: null,
+                skillBrief: null,
                 skillSnapshot: null,
                 originalIdeaOrScript: undefined,
                 polishedIdeaOrScript: undefined,
               }
             : skillUsage
               ? {
-                  selectedSkillId: skillUsage.skillSnapshot.id,
-                  skillSnapshot: skillUsage.skillSnapshot,
+                  selectedSkillId: skillUsage.skillId,
+                  skillName: skillUsage.skillName,
+                  skillContentHash: skillUsage.skillContentHash,
+                  skillBrief: skillUsage.skillBrief,
+                  skillSnapshot: null,
                   originalIdeaOrScript: skillUsage.originalIdeaOrScript,
-                  polishedIdeaOrScript: skillUsage.polishApplied
+                  polishedIdeaOrScript: skillUsage.applied
                     ? skillUsage.polishedIdeaOrScript
                     : undefined,
                 }
@@ -776,16 +789,22 @@ export function NewProjectView() {
               ...(ignoreSkill
                 ? {
                     skillId: null,
+                    skillName: null,
+                    skillContentHash: null,
+                    skillBrief: null,
                     skillSnapshot: null,
                     originalIdeaOrScript: '',
                     polishedIdeaOrScript: '',
                   }
                 : skillUsage
                   ? {
-                      skillId: skillUsage.skillSnapshot.id,
-                      skillSnapshot: skillUsage.skillSnapshot,
+                      skillId: skillUsage.skillId,
+                      skillName: skillUsage.skillName,
+                      skillContentHash: skillUsage.skillContentHash,
+                      skillBrief: skillUsage.skillBrief,
+                      skillSnapshot: null,
                       originalIdeaOrScript: skillUsage.originalIdeaOrScript,
-                      polishedIdeaOrScript: skillUsage.polishApplied
+                      polishedIdeaOrScript: skillUsage.applied
                         ? skillUsage.polishedIdeaOrScript
                         : '',
                     }
@@ -1730,86 +1749,58 @@ Rules:
           </div>
         </section>
 
-        {/* Skill Selector Bar */}
-        <section className="rounded-[16px] bg-[var(--jx-surface)] border border-[var(--jx-border)] p-3.5 space-y-2.5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2 min-w-0">
+        {/* Skill Chip & Selector Bar */}
+        <section className="rounded-[16px] bg-[var(--jx-surface)] border border-[var(--jx-border)] p-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
+            <button
+              type="button"
+              onClick={() => setSkillSheetOpen(true)}
+              className="min-h-[44px] px-3 py-2 rounded-xl bg-[var(--jx-surface-2)] border border-[var(--jx-border)] hover:border-[var(--jx-accent)]/60 flex items-center gap-2.5 min-w-0 max-w-full text-left transition-colors duration-150 ease-out"
+            >
               <Wand2 className="w-4 h-4 text-[var(--jx-accent)] shrink-0" />
               <div className="min-w-0">
                 <p className="text-xs font-semibold text-[var(--jx-text)] truncate">
-                  {selectedSkill
-                    ? `Skill: ${selectedSkill.name}`
-                    : draft.skillSnapshot
-                      ? `Previous Skill: ${draft.skillSnapshot.name}`
-                      : 'Skill (optional)'}
+                  Skill: {selectedSkill?.name || draft.skillName || 'No Skill'}
                 </p>
                 <p className="text-[11px] text-[var(--jx-text-3)] truncate">
                   {selectedSkill
-                    ? `${selectedSkill.category} · ${selectedSkill.targetPlatform}`
-                    : 'Rewrites your idea or script into a stronger story before generating'}
+                    ? `${formatSkillBytes(selectedSkill.totalBytes)} · ${selectedSkill.sectionCount} ${
+                        selectedSkill.sectionCount === 1 ? 'section' : 'sections'
+                      }`
+                    : draft.skillName
+                      ? 'Saved reference (not on this device)'
+                      : 'AI decides how to apply your uploaded Skill'}
                 </p>
               </div>
-            </div>
+              <ChevronDown className="w-3.5 h-3.5 text-[var(--jx-text-3)] shrink-0 ml-1" />
+            </button>
 
             <div className="flex items-center gap-1.5 shrink-0">
-              {(draft.polishedIdeaOrScript || draft.originalIdeaOrScript) && (
+              {(draft.skillBrief ||
+                draft.polishedIdeaOrScript ||
+                draft.originalIdeaOrScript ||
+                draft.skillSnapshot) && (
                 <button
                   type="button"
                   onClick={() => setSkillDetailsOpen(true)}
-                  className="min-h-[40px] px-3 rounded-xl bg-[var(--jx-surface-2)] border border-[var(--jx-border)] text-xs font-medium text-[var(--jx-text)]"
+                  className="min-h-[44px] px-3 rounded-xl bg-[var(--jx-surface-2)] border border-[var(--jx-border)] text-xs font-medium text-[var(--jx-text)]"
                 >
-                  View polish
+                  View Skill brief
                 </button>
               )}
 
-              <button
-                type="button"
-                onClick={() => setSkillSheetOpen(true)}
-                className="min-h-[40px] px-3 rounded-xl bg-[var(--jx-surface-2)] border border-[var(--jx-border)] text-xs font-semibold text-[var(--jx-accent)]"
-              >
-                {selectedSkill ? 'Change' : 'Choose Skill'}
-              </button>
-
-              {selectedSkill && (
+              {(selectedSkill || draft.selectedSkillId) && (
                 <button
                   type="button"
                   onClick={() => handleSelectSkill(null)}
                   aria-label="Clear selected Skill"
-                  className="min-h-[40px] min-w-[40px] rounded-xl bg-[var(--jx-surface-2)] border border-[var(--jx-border)] text-[var(--jx-text-2)] hover:text-[var(--jx-text)] flex items-center justify-center"
+                  className="min-h-[44px] min-w-[44px] rounded-xl bg-[var(--jx-surface-2)] border border-[var(--jx-border)] text-[var(--jx-text-2)] hover:text-[var(--jx-text)] flex items-center justify-center"
                 >
                   <X className="w-3.5 h-3.5" />
                 </button>
               )}
             </div>
           </div>
-
-          {selectedSkill && platformSuggestion && (
-            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--jx-border)] text-[11px] text-[var(--jx-text-2)]">
-              <span>
-                Suggested for {selectedSkill.targetPlatform}:{' '}
-                <strong className="text-[var(--jx-text)]">
-                  {platformSuggestion.summary}
-                </strong>
-              </span>
-              <button
-                type="button"
-                onClick={() => {
-                  setCustomLengthOpen(false);
-                  setDraft({
-                    aspect: platformSuggestion.aspect,
-                    duration: platformSuggestion.duration,
-                  });
-                  addToast({
-                    type: 'info',
-                    title: `Applied ${platformSuggestion.summary}`,
-                  });
-                }}
-                className="min-h-[32px] px-2.5 rounded-lg bg-[var(--jx-surface-2)] border border-[var(--jx-border)] font-semibold text-[var(--jx-accent)]"
-              >
-                Apply preset
-              </button>
-            </div>
-          )}
         </section>
 
         {/* Hairline Settings List */}
@@ -1889,7 +1880,6 @@ Rules:
           <SkillSheet
             open={skillSheetOpen}
             selectedSkillId={draft.selectedSkillId ?? null}
-            activeModel={activeModel}
             onClose={() => setSkillSheetOpen(false)}
             onSelectSkill={handleSelectSkill}
           />
@@ -1897,7 +1887,9 @@ Rules:
 
         <ProjectSkillDetailsModal
           open={skillDetailsOpen}
-          skillSnapshot={draft.skillSnapshot}
+          skillName={draft.skillName ?? selectedSkill?.name}
+          skillBrief={draft.skillBrief}
+          legacySnapshot={draft.skillSnapshot}
           originalText={draft.originalIdeaOrScript}
           polishedText={draft.polishedIdeaOrScript}
           onClose={() => setSkillDetailsOpen(false)}
@@ -1949,14 +1941,17 @@ Rules:
         </div>
 
         <div className="flex items-center gap-2">
-          {(draft.polishedIdeaOrScript || draft.originalIdeaOrScript || draft.skillSnapshot) && (
+          {(draft.skillBrief ||
+            draft.polishedIdeaOrScript ||
+            draft.originalIdeaOrScript ||
+            draft.skillSnapshot) && (
             <button
               type="button"
               onClick={() => setSkillDetailsOpen(true)}
               className="min-h-[44px] px-3 rounded-xl bg-white/[0.06] border border-white/[0.08] text-xs font-medium text-zinc-200 hover:bg-white/[0.1] inline-flex items-center gap-1.5 transition-colors"
             >
               <Wand2 className="w-3.5 h-3.5 text-[#F5C451]" />
-              <span className="hidden sm:inline">View polish</span>
+              <span className="hidden sm:inline">Skill brief</span>
             </button>
           )}
 
@@ -2098,7 +2093,9 @@ Rules:
 
       <ProjectSkillDetailsModal
         open={skillDetailsOpen}
-        skillSnapshot={draft.skillSnapshot}
+        skillName={draft.skillName ?? selectedSkill?.name}
+        skillBrief={draft.skillBrief}
+        legacySnapshot={draft.skillSnapshot}
         originalText={draft.originalIdeaOrScript}
         polishedText={draft.polishedIdeaOrScript}
         onClose={() => setSkillDetailsOpen(false)}

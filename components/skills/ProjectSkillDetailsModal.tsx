@@ -2,33 +2,46 @@
 
 import { useState } from 'react';
 import { Sparkles, X } from 'lucide-react';
-import type { SkillSnapshot } from '@/lib/types';
+import type { LegacySkillSnapshot, SkillBrief } from '@/lib/types';
 
 interface ProjectSkillDetailsModalProps {
   open: boolean;
-  skillSnapshot?: SkillSnapshot | null;
+  skillName?: string | null;
+  skillBrief?: SkillBrief | null;
+  legacySnapshot?: LegacySkillSnapshot | null;
   originalText?: string;
   polishedText?: string;
   onClose: () => void;
   onGenerateWithoutSkill?: () => void;
 }
 
+const FIT_LABELS: Record<'high' | 'medium' | 'low', string> = {
+  high: 'High fit',
+  medium: 'Good fit',
+  low: 'Low fit',
+};
+
 export function ProjectSkillDetailsModal({
   open,
-  skillSnapshot,
+  skillName,
+  skillBrief,
+  legacySnapshot,
   originalText,
   polishedText,
   onClose,
   onGenerateWithoutSkill,
 }: ProjectSkillDetailsModalProps) {
+  const effectivePolished = polishedText || skillBrief?.polishedText || '';
   const [activeTab, setActiveTab] = useState<'polished' | 'original'>(
-    polishedText ? 'polished' : 'original'
+    effectivePolished ? 'polished' : 'original'
   );
 
   if (!open) return null;
 
-  const hasPolished = Boolean(polishedText?.trim());
+  const displayName = skillName || legacySnapshot?.name || 'Skill used';
+  const hasPolished = Boolean(effectivePolished.trim());
   const hasOriginal = Boolean(originalText?.trim());
+  const fit = skillBrief?.fit;
 
   return (
     <div
@@ -37,15 +50,15 @@ export function ProjectSkillDetailsModal({
       aria-modal="true"
       aria-labelledby="project-skill-details-title"
     >
-      <div className="w-full sm:max-w-xl max-h-[88dvh] rounded-t-[20px] sm:rounded-[20px] bg-[var(--jx-surface)] border border-[var(--jx-border)] flex flex-col overflow-hidden shadow-2xl">
+      <div className="w-full sm:max-w-xl max-h-[90dvh] rounded-t-[20px] sm:rounded-[20px] bg-[var(--jx-surface)] border border-[var(--jx-border)] flex flex-col overflow-hidden shadow-2xl">
         <div className="px-4 sm:px-5 py-3.5 border-b border-[var(--jx-border)] flex items-center justify-between gap-3 shrink-0">
           <div className="flex items-center gap-2 min-w-0">
             <Sparkles className="w-4 h-4 text-[var(--jx-accent)] shrink-0" />
             <h2
               id="project-skill-details-title"
-              className="text-base font-display font-semibold text-[var(--jx-text)] truncate"
+              className="text-base font-display font-semibold text-[var(--jx-text)] leading-relaxed break-words"
             >
-              {skillSnapshot?.name ? `Skill: ${skillSnapshot.name}` : 'Skill Details'}
+              Skill used: {displayName}
             </h2>
           </div>
 
@@ -53,33 +66,79 @@ export function ProjectSkillDetailsModal({
             type="button"
             onClick={onClose}
             aria-label="Close details"
-            className="min-h-[44px] min-w-[44px] rounded-xl bg-[var(--jx-surface-2)] text-[var(--jx-text-2)] hover:text-[var(--jx-text)] flex items-center justify-center"
+            className="min-h-[44px] min-w-[44px] rounded-xl bg-[var(--jx-surface-2)] text-[var(--jx-text-2)] hover:text-[var(--jx-text)] flex items-center justify-center shrink-0"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
         <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-4">
-          {skillSnapshot && (
-            <div className="rounded-xl bg-[var(--jx-surface-2)] border border-[var(--jx-border)] p-3.5 space-y-2">
-              <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--jx-text-2)]">
+          {skillBrief ? (
+            <div className="rounded-xl bg-[var(--jx-surface-2)] border border-[var(--jx-border)] p-3.5 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                 <span className="font-semibold text-[var(--jx-text)]">
-                  {skillSnapshot.name}
+                  {displayName}
                 </span>
-                {skillSnapshot.category && (
-                  <span>· {skillSnapshot.category}</span>
-                )}
-                {skillSnapshot.targetPlatform && (
-                  <span>· {skillSnapshot.targetPlatform}</span>
+                {fit && (
+                  <span
+                    className={`font-semibold ${
+                      fit === 'low'
+                        ? 'text-amber-500'
+                        : 'text-[var(--jx-accent)]'
+                    }`}
+                  >
+                    {FIT_LABELS[fit]}
+                  </span>
                 )}
               </div>
-              {skillSnapshot.polishingPrompt && (
+
+              <p className="text-xs text-[var(--jx-text-2)] leading-relaxed">
+                {skillBrief.howApplied}
+              </p>
+
+              {fit === 'low' && (
+                <p className="text-xs text-amber-500 leading-relaxed">
+                  This Skill didn&apos;t match your request closely, so the AI focused on keeping your original story clear.
+                </p>
+              )}
+
+              {(skillBrief.direction.tone ||
+                skillBrief.direction.structure ||
+                skillBrief.direction.pacing) && (
+                <div className="pt-2 border-t border-[var(--jx-border)] space-y-1 text-xs text-[var(--jx-text-3)] leading-relaxed">
+                  {skillBrief.direction.tone && (
+                    <p>
+                      <span className="text-[var(--jx-text-2)] font-medium">Tone:</span>{' '}
+                      {skillBrief.direction.tone}
+                    </p>
+                  )}
+                  {skillBrief.direction.structure && (
+                    <p>
+                      <span className="text-[var(--jx-text-2)] font-medium">Structure:</span>{' '}
+                      {skillBrief.direction.structure}
+                    </p>
+                  )}
+                  {skillBrief.direction.pacing && (
+                    <p>
+                      <span className="text-[var(--jx-text-2)] font-medium">Pacing:</span>{' '}
+                      {skillBrief.direction.pacing}
+                    </p>
+                  )}
+                </div>
+              )}
+            </div>
+          ) : legacySnapshot ? (
+            <div className="rounded-xl bg-[var(--jx-surface-2)] border border-[var(--jx-border)] p-3.5 space-y-1.5">
+              <p className="text-xs font-semibold text-[var(--jx-text)]">
+                {legacySnapshot.name}
+              </p>
+              {legacySnapshot.polishingPrompt && (
                 <p className="text-xs text-[var(--jx-text-2)] leading-relaxed whitespace-pre-wrap">
-                  {skillSnapshot.polishingPrompt}
+                  {legacySnapshot.polishingPrompt}
                 </p>
               )}
             </div>
-          )}
+          ) : null}
 
           <div
             role="tablist"
@@ -120,7 +179,7 @@ export function ProjectSkillDetailsModal({
           >
             {activeTab === 'polished' ? (
               hasPolished ? (
-                polishedText
+                effectivePolished
               ) : (
                 <span className="text-xs text-[var(--jx-text-3)]">
                   Polished text was not applied on this run (original text was used directly).

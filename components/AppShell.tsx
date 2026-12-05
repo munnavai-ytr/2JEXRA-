@@ -9,10 +9,9 @@ import {
   fetchUserProfile,
   getSupabaseClient,
   hasSupabaseEnv,
-  syncAndMergeSkills,
   syncUnsyncedProjects,
 } from '@/services/supabase';
-import { hasStoredApiKey } from '@/lib/cryptoVault';
+import { hasStoredApiKey, loadLocalSkillMetas } from '@/lib/cryptoVault';
 import { SetupScreen } from './SetupScreen';
 import { AuthView } from './auth/AuthView';
 import { BrandMark } from './BrandMark';
@@ -37,7 +36,6 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const setAuthSession = useAppStore((s) => s.setAuthSession);
   const setGuestMode = useAppStore((s) => s.setGuestMode);
   const setSkills = useAppStore((s) => s.setSkills);
-  const setSkillsSyncState = useAppStore((s) => s.setSkillsSyncState);
   const setHasApiKey = useAppStore((s) => s.setHasApiKey);
   const addToast = useAppStore((s) => s.addToast);
 
@@ -113,7 +111,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
   const userId = user?.id ?? null;
 
-  // 1b. Background auto-retry for unsynced local projects & Skills on reconnect / focus
+  // 1b. Background auto-retry for unsynced local projects on reconnect / focus
   useEffect(() => {
     if (!userId) return;
     const retrySync = () => {
@@ -132,15 +130,6 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         .catch(() => {
           // Will retry on next online/focus event
         });
-
-      syncAndMergeSkills(userId)
-        .then((res) => {
-          setSkills(res.skills);
-          setSkillsSyncState(res.status, res.error?.formatted ?? null);
-        })
-        .catch(() => {
-          // Non-fatal
-        });
     };
 
     window.addEventListener('online', retrySync);
@@ -149,26 +138,23 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       window.removeEventListener('online', retrySync);
       window.removeEventListener('focus', retrySync);
     };
-  }, [userId, addToast, setSkills, setSkillsSyncState]);
+  }, [userId, addToast]);
 
-  // 1c. Load and merge private Skills on device hydration / auth transition
+  // 1c. Load device-local Skills from IndexedDB on hydration
   useEffect(() => {
-    if (!hydrated || envReady === null) return;
+    if (!hydrated) return;
     let active = true;
-    syncAndMergeSkills(userId)
-      .then((res) => {
-        if (!active) return;
-        setSkills(res.skills);
-        setSkillsSyncState(res.status, res.error?.formatted ?? null);
+    loadLocalSkillMetas()
+      .then((metas) => {
+        if (active) setSkills(metas);
       })
       .catch(() => {
-        if (!active) return;
-        setSkillsSyncState('failed', 'Could not load Skills.');
+        if (active) setSkills([]);
       });
     return () => {
       active = false;
     };
-  }, [hydrated, envReady, userId, setSkills, setSkillsSyncState]);
+  }, [hydrated, setSkills]);
 
   // 2. Apply Theme (Dark / Light / System) and Low-End Mode class to <html>
   useEffect(() => {

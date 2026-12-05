@@ -20,6 +20,8 @@ import {
   getWpsForLanguage,
 } from '@/lib/engine/wordBudget';
 import { LlmProvider } from '@/lib/llm/provider';
+import type { SkillBrief } from '@/lib/types';
+import { formatSkillBriefForPlanner } from '@/services/skills/skillDirector';
 import {
   DeadlineExceededError,
   executeStreamTextCall,
@@ -307,8 +309,10 @@ function buildRangePrompt(params: {
   rangeNote: string;
   prevKinds?: SceneKind[];
   lookHint?: LookId;
+  skillBrief?: SkillBrief | null;
+  skillName?: string | null;
 }): string {
-  const { analysis, shotCount, rangeNote, prevKinds, lookHint } = params;
+  const { analysis, shotCount, rangeNote, prevKinds, lookHint, skillBrief, skillName } = params;
   const scriptRule = analysis.isScript
     ? 'Treat input as spoken narration script: extract visual facts/numbers/names into "brief" first, show ONE crisp visual fact per shot (no paragraphs on screen), and keep spoken narration sentences in "say".'
     : 'Write crisp spoken narration in "say" in the target language and extract core facts into "brief" first.';
@@ -319,12 +323,13 @@ function buildRangePrompt(params: {
     : lastLook
       ? `Pick the best look matching topic mood (avoid repeating "${lastLook}" unless topic strongly fits it).`
       : 'Pick the best look matching the topic mood (mix bright/editorial/bold looks, not always dark).';
+  const skillBriefBlock = formatSkillBriefForPlanner(skillBrief, skillName);
 
   return `Create a ${analysis.language} blueprint with EXACTLY ${shotCount} shots (${rangeNote}) for ${analysis.targetSeconds}s total duration.
 Title="${params.title || 'Auto'}". ${lookRule} ${scriptRule} ${prevNote}
 ${buildWordBudgetInstruction(analysis, shotCount)}
 ${analysis.isHowTo ? 'One clear step per shot; use ui-demo for software actions.' : ''}
-${analysis.hasNumbers ? 'Include stat or chart shots for key numbers.' : ''}
+${analysis.hasNumbers ? 'Include stat or chart shots for key numbers.' : ''}${skillBriefBlock}
 USER BRIEF:
 ${analysis.sourceText.slice(0, 4500)}`;
 }
@@ -464,6 +469,8 @@ interface PlannedBeat {
 export async function generateBlueprint(params: {
   title: string;
   analysis: InputAnalysis;
+  skillBrief?: SkillBrief | null;
+  skillName?: string | null;
   model?: string;
   signal?: AbortSignal;
   report: ReportAccumulator;
@@ -472,8 +479,14 @@ export async function generateBlueprint(params: {
   transport?: GeminiStreamTransport;
   onProgress?: (event: BlueprintProgressEvent) => void;
 }): Promise<BlueprintGenerationResult> {
-  const { analysis, report } = params;
+  const { analysis, report, skillBrief, skillName } = params;
   const deadline = params.deadline ?? GlobalDeadline.forTargetSeconds(analysis.targetSeconds);
+
+  const rawHint = skillBrief?.direction.lookHint?.trim().toLowerCase();
+  const validLookHint: LookId | undefined =
+    rawHint && (LOOK_IDS as readonly string[]).includes(rawHint)
+      ? (rawHint as LookId)
+      : undefined;
 
   const planBrain = buildBrain(analysis, { mode: 'plan' });
   const shotsBrain = buildBrain(analysis, { mode: 'shots' });
@@ -503,12 +516,15 @@ export async function generateBlueprint(params: {
         analysis,
         shotCount: analysis.shotCount,
         rangeNote: `all ${analysis.shotCount} shots`,
+        lookHint: validLookHint,
+        skillBrief,
+        skillName,
       }),
       systemInstruction: shotsBrain.systemInstruction,
       targetShots: analysis.shotCount,
       fallbackTitle: params.title,
       fallbackLang: analysis.language,
-      defaultLook: pickNonRepeatingLook(undefined, analysis.sourceText),
+      defaultLook: validLookHint || pickNonRepeatingLook(undefined, analysis.sourceText),
       model: params.model,
       signal: params.signal,
       deadline,
@@ -556,10 +572,11 @@ export async function generateBlueprint(params: {
   });
 
   const planTokens = clamp(analysis.shotCount * 42 + 480, 700, 2500);
+  const skillBriefBlock = formatSkillBriefForPlanner(skillBrief, skillName);
   const planCall = await executeStreamTextCall({
     label: 'plan',
     prompt: `Plan a ${analysis.shotCount}-beat storyboard in "${analysis.language}" (${analysis.targetSeconds}s). Title hint: "${params.title || 'Auto'}".
-${analysis.isScript ? 'Extract compact "brief" (key facts with exact numbers/names, subjects, arc) FIRST, then plan beats preserving the script arc.' : 'Extract compact "brief" FIRST, then turn this idea into hook, clear progression, proof, and CTA.'}
+${analysis.isScript ? 'Extract compact "brief" (key facts with exact numbers/names, subjects, arc) FIRST, then plan beats preserving the script arc.' : 'Extract compact "brief" FIRST, then turn this idea into hook, clear progression, proof, and CTA.'}${validLookHint ? ` Preferred look="${validLookHint}".` : ''}${skillBriefBlock}
 USER BRIEF:
 ${analysis.sourceText.slice(0, 4500)}`,
     systemInstruction: planBrain.systemInstruction,

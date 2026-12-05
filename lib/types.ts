@@ -10,46 +10,69 @@ export type VideoResolution = '480p' | '720p' | '1080p';
 export type VideoFps = 24 | 30;
 export type ThemePreference = 'dark' | 'light' | 'system';
 
-export type SkillCategory =
-  | 'General'
-  | 'Kids Story'
-  | 'Religious Story'
-  | 'Educational Story'
-  | 'Science Story'
-  | 'Music'
-  | 'Business'
-  | 'Technology'
-  | 'Others';
+export type SkillFitLevel = 'high' | 'medium' | 'low';
 
-export type SkillPlatform =
-  | 'YouTube Shorts'
-  | 'YouTube Video'
-  | 'TikTok'
-  | 'Instagram Reels'
-  | 'Facebook'
-  | 'Others';
-
-export interface SkillRecord {
+export interface SkillOutlineItem {
   id: string;
-  name: string;
-  description: string;
-  category: SkillCategory;
-  targetPlatform: SkillPlatform;
-  polishingPrompt: string;
-  createdAt: string;
-  updatedAt: string;
-  deleted: boolean;
-  synced: boolean;
-  syncError?: string;
-  ownerId?: string;
+  index: number;
+  fileName: string;
+  title: string;
+  firstLine: string;
+  charCount: number;
+  approxTokens: number;
 }
 
-export interface SkillSnapshot {
+export interface SkillKeywordEntry {
+  sectionId: string;
+  keywords: string[];
+}
+
+export interface SkillMetaRecord {
   id: string;
   name: string;
-  category?: SkillCategory;
-  targetPlatform?: SkillPlatform;
-  polishingPrompt: string;
+  fileNames: string[];
+  totalBytes: number;
+  sectionCount: number;
+  outline: SkillOutlineItem[];
+  keywordIndex: SkillKeywordEntry[];
+  contentHash: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SkillSectionRecord {
+  id: string;
+  skillId: string;
+  index: number;
+  fileName: string;
+  title: string;
+  text: string;
+  charCount: number;
+}
+
+export interface SkillDirectionNotes {
+  tone: string;
+  structure: string;
+  pacing: string;
+  visualNotes: string;
+  lookHint?: string | null;
+}
+
+export interface SkillBrief {
+  polishedText: string;
+  direction: SkillDirectionNotes;
+  appliedSections: string[];
+  howApplied: string;
+  fit: SkillFitLevel;
+  warnings: string[];
+}
+
+export interface LegacySkillSnapshot {
+  id: string;
+  name: string;
+  category?: string;
+  targetPlatform?: string;
+  polishingPrompt?: string;
 }
 
 export interface Profile {
@@ -78,7 +101,11 @@ export interface ProjectSceneData {
   generatedCode?: GeneratedVideoCodeDocument;
   generatedModelUsed?: string;
   skillId?: string;
-  skillSnapshot?: SkillSnapshot;
+  skillName?: string;
+  skillContentHash?: string;
+  skillBrief?: SkillBrief;
+  /** Legacy field kept read-only for older saved projects */
+  skillSnapshot?: LegacySkillSnapshot;
   originalIdeaOrScript?: string;
   polishedIdeaOrScript?: string;
 }
@@ -277,7 +304,10 @@ export interface NewProjectDraft {
   uploadedImageDataUrl: string;
   templateId?: string;
   selectedSkillId?: string | null;
-  skillSnapshot?: SkillSnapshot | null;
+  skillName?: string | null;
+  skillContentHash?: string | null;
+  skillBrief?: SkillBrief | null;
+  skillSnapshot?: LegacySkillSnapshot | null;
   originalIdeaOrScript?: string;
   polishedIdeaOrScript?: string;
   generatedScene: SceneDocument | null;
